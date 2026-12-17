@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenReel
+GenericName=Video Editor
+Comment=Editor de vídeo desktop open source (Rust + FFmpeg)
+Exec=openreel
+Icon=openreel
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/quicktime;video/x-matroska;video/webm;video/x-msvideo;audio/mpeg;audio/wav;
+Keywords=video;editor;ffmpeg;openreel;capcut;
+StartupWMClass=openreel

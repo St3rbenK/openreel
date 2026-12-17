@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="OpenReel"
+    Language="1033"
+    Version="0.2.0"
+    Manufacturer="OpenReel contributors"
+    UpgradeCode="8f4d1b0e-6f4c-4d8e-9a41-7c2f7d9e2a10">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+    <MajorUpgrade DowngradeErrorMessage="Uma versão mais nova do OpenReel já está instalada." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="OpenReelIcon.ico" SourceFile="packaging\icons\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="OpenReelIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/St3rbenK/openreel" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/St3rbenK/openreel/releases" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="OpenReel">
+          <Component Id="OpenReelExe" Guid="2a6c6e7e-3f53-4a2e-9a4b-9d6f3a1b5c01" Win64="yes">
+            <File Id="OpenReelExeFile" Source="target\release\openreel.exe" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="AppMenuFolder" Name="OpenReel">
+          <Component Id="StartMenuShortcut" Guid="2a6c6e7e-3f53-4a2e-9a4b-9d6f3a1b5c02" Win64="yes">
+            <Shortcut Id="StartMenuShortcut" Name="OpenReel" Description="Editor de vídeo open source" Target="[INSTALLFOLDER]openreel.exe" WorkingDirectory="INSTALLFOLDER" />
+            <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\OpenReel" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopShortcut" Guid="2a6c6e7e-3f53-4a2e-9a4b-9d6f3a1b5c03" Win64="yes">
+          <Shortcut Id="DesktopShortcut" Name="OpenReel" Description="Editor de vídeo open source" Target="[INSTALLFOLDER]openreel.exe" WorkingDirectory="INSTALLFOLDER" />
+          <RegistryValue Root="HKCU" Key="Software\OpenReel" Name="desktop" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="ProductFeature" Title="OpenReel" Level="1">
+      <ComponentRef Id="OpenReelExe" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Product>
+</Wix>

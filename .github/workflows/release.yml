@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: macOS (universal DMG)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build universal binary
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/release dist
+          lipo -create \
+            target/aarch64-apple-darwin/release/openreel \
+            target/x86_64-apple-darwin/release/openreel \
+            -output target/release-openreel-universal
+      - name: Build app bundle and DMG
+        run: |
+          chmod +x packaging/macos/build_macos.sh
+          DMG_ARCH=universal packaging/macos/build_macos.sh target/release-openreel-universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.dmg
+
+  build-linux:
+    name: Linux (deb, rpm, tar.gz)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake \
+            libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libwayland-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libasound2-dev libpipewire-0.3-dev \
+            libfontconfig1-dev libfreetype6-dev libgtk-3-dev libssl-dev \
+            rpm dpkg-dev ffmpeg
+      - name: Test and build
+        run: |
+          cargo test --release
+          cargo build --release
+      - name: Package deb and rpm
+        run: |
+          chmod +x packaging/linux/build_deb.sh packaging/linux/build_rpm.sh
+          packaging/linux/build_deb.sh
+          packaging/linux/build_rpm.sh
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps"
+          install -m 755 target/release/openreel "$STAGE/usr/bin/openreel"
+          install -m 644 packaging/linux/openreel.desktop "$STAGE/usr/share/applications/openreel.desktop"
+          install -m 644 packaging/icons/256x256.png "$STAGE/usr/share/icons/hicolor/256x256/apps/openreel.png"
+          tar -czf dist/OpenReel-linux-x86_64.tar.gz -C "$STAGE" usr
+          rm -rf "$STAGE"
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
+
+  build-windows:
+    name: Windows (MSI + portable zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release
+        run: cargo build --release
+      - name: Build MSI installer with WiX
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          (Get-Content packaging\windows\openreel.wxs) -replace 'Version="[0-9]+\.[0-9]+\.[0-9]+"', "Version=`"$version`"" | Set-Content packaging\windows\openreel.wxs
+          $wix = Get-ChildItem "C:\Program Files (x86)\WiX Toolset*" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wix) {
+            Write-Host "WiX not found, installing via Chocolatey..."
+            choco install wixtoolset -y --no-progress
+            $wix = Get-ChildItem "C:\Program Files (x86)\WiX Toolset*" | Select-Object -First 1
+          }
+          $wixBin = Join-Path $wix.FullName "bin"
+          $env:PATH = "$wixBin;$env:PATH"
+          New-Item -ItemType Directory -Force -Path obj, dist | Out-Null
+          candle.exe -arch x64 -out obj\openreel.wixobj packaging\windows\openreel.wxs
+          light.exe -out dist\OpenReel-windows-x86_64.msi -sice:ICE60 obj\openreel.wixobj
+          Compress-Archive -Path target\release\openreel.exe -DestinationPath dist\OpenReel-windows-x86_64-portable.zip -Force
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.msi
+            dist/*.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          if [[ "$TAG" != v* ]]; then
+            VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)"/\1/')"
+            TAG="v${VERSION}"
+          fi
+          ls -lh dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "OpenReel $TAG" --generate-notes
+          fi

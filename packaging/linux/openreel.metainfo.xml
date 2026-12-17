@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.openreel.desktop</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>OpenReel</name>
+  <summary>Editor de vídeo desktop open source em Rust + FFmpeg</summary>
+  <description>
+    <p>OpenReel é um editor de vídeo local, gratuito e open source com timeline multi-trilha, corte, split, textos, legendas SRT, efeitos de cor, velocidade, overlay, fades, waveforms e exportação MP4/MP3/GIF via FFmpeg.</p>
+  </description>
+  <launchable type="desktop-id">openreel.desktop</launchable>
+  <url type="homepage">https://github.com/St3rbenK/openreel</url>
+  <developer_name>OpenReel contributors</developer_name>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0" date="2026-12-17"/>
+  </releases>
+</component>
