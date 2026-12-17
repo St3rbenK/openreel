@@ -49,10 +49,10 @@ install -m 755 %{SOURCE0} %{buildroot}/usr/bin/openreel
 install -m 644 %{SOURCE1} %{buildroot}/usr/share/applications/openreel.desktop
 install -m 644 %{SOURCE2} %{buildroot}/usr/share/metainfo/openreel.metainfo.xml
 for PAIR in 16:3 24:4 32:5 48:6 64:7 128:8 256:9 512:10; do
-  SIZE=${PAIR%%:*}
-  SRC=${PAIR##*:}
-  mkdir -p %{buildroot}/usr/share/icons/hicolor/${SIZE}x${SIZE}/apps
-  install -m 644 %{SOURCE${SRC}} %{buildroot}/usr/share/icons/hicolor/${SIZE}x${SIZE}/apps/openreel.png
+  SIZE=\${PAIR%%:*}
+  SRC=\${PAIR##*:}
+  mkdir -p %{buildroot}/usr/share/icons/hicolor/\${SIZE}x\${SIZE}/apps
+  install -m 644 %{SOURCE\${SRC}} %{buildroot}/usr/share/icons/hicolor/\${SIZE}x\${SIZE}/apps/openreel.png
 done
 
 %files
