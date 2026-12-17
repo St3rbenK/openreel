@@ -48,12 +48,22 @@ mkdir -p %{buildroot}/usr/share/metainfo
 install -m 755 %{SOURCE0} %{buildroot}/usr/bin/openreel
 install -m 644 %{SOURCE1} %{buildroot}/usr/share/applications/openreel.desktop
 install -m 644 %{SOURCE2} %{buildroot}/usr/share/metainfo/openreel.metainfo.xml
-for PAIR in 16:3 24:4 32:5 48:6 64:7 128:8 256:9 512:10; do
-  SIZE=\${PAIR%%:*}
-  SRC=\${PAIR##*:}
-  mkdir -p %{buildroot}/usr/share/icons/hicolor/\${SIZE}x\${SIZE}/apps
-  install -m 644 %{SOURCE\${SRC}} %{buildroot}/usr/share/icons/hicolor/\${SIZE}x\${SIZE}/apps/openreel.png
-done
+mkdir -p %{buildroot}/usr/share/icons/hicolor/16x16/apps
+install -m 644 %{SOURCE3} %{buildroot}/usr/share/icons/hicolor/16x16/apps/openreel.png
+mkdir -p %{buildroot}/usr/share/icons/hicolor/24x24/apps
+install -m 644 %{SOURCE4} %{buildroot}/usr/share/icons/hicolor/24x24/apps/openreel.png
+mkdir -p %{buildroot}/usr/share/icons/hicolor/32x32/apps
+install -m 644 %{SOURCE5} %{buildroot}/usr/share/icons/hicolor/32x32/apps/openreel.png
+mkdir -p %{buildroot}/usr/share/icons/hicolor/48x48/apps
+install -m 644 %{SOURCE6} %{buildroot}/usr/share/icons/hicolor/48x48/apps/openreel.png
+mkdir -p %{buildroot}/usr/share/icons/hicolor/64x64/apps
+install -m 644 %{SOURCE7} %{buildroot}/usr/share/icons/hicolor/64x64/apps/openreel.png
+mkdir -p %{buildroot}/usr/share/icons/hicolor/128x128/apps
+install -m 644 %{SOURCE8} %{buildroot}/usr/share/icons/hicolor/128x128/apps/openreel.png
+mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps
+install -m 644 %{SOURCE9} %{buildroot}/usr/share/icons/hicolor/256x256/apps/openreel.png
+mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
+install -m 644 %{SOURCE10} %{buildroot}/usr/share/icons/hicolor/512x512/apps/openreel.png
 
 %files
 /usr/bin/openreel
