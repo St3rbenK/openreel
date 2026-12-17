@@ -52,8 +52,11 @@ O app também verifica automaticamente o **GitHub Releases** ao abrir: quando h�
   - **Enquadramento**: *Caber* (contain) ou *Preencher* (cover/crop).
   - **Chroma key**: remoção de fundo por cor (verde/azul/custom) com sliders de semelhança e suavidade, aplicada no preview (`colorkey`) e na exportação.
   - **Transições criativas** de entrada/saída por clipe: fade preto, fade branco, deslizar ←/→/↑/↓, zoom in e zoom out, com duração ajustável — preview e exportação usam as mesmas expressões FFmpeg.
+  - **Transições cruzadas `xfade` entre clipes adjacentes da trilha principal**: fade, dissolve, fade preto/branco, wipes, slides, círculo abrindo/fechando, radial, pixelize, smooth e desfoque. Ao definir a transição, o próximo clipe e os seguintes são deslocados para criar a sobreposição (a timeline encolhe), com renderização fiel no preview e no MP4.
+  - **Máscaras de forma** para overlays: círculo, oval, retângulo arredondado e diamante, aplicadas via máscara alpha `geq` no preview e na exportação.
   - **Transformar overlay + keyframes**: escala, posição X/Y, rotação e opacidade; com keyframes animáveis pelo playhead (botão *＋ Keyframe no playhead*, ajuste dos sliders em tempos diferentes, lista de keyframes removíveis). As expressões `overlay`/`scale`/`rotate`/`geq` do FFmpeg reproduzem a animação no MP4.
   - **Efeitos de voz/áudio** por clipe: *Voz nítida*, *Grave*, *Agudo*, *Rádio*, *Eco* e *Reduzir ruído* (`highpass`/`acompressor`/`equalizer`/`aecho`/`afftdn`), aplicados no preview via `ffplay -af` e na exportação.
+  - **Ducking automático**: opção no inspetor do projeto que abaixa os clipes da trilha Áudio para 35% enquanto clipes de Vídeo/Overlay com som estiverem ativos — vale para preview, exportação (MP4/MP3) e transcrição automática.
   - Textos/legendas: conteúdo, tamanho, **negrito**, **fundo**, paleta de 8 cores + seletor, posição (Topo/Meio/Base para legendas; X/Y para textos livres).
   - Projeto: formatos 16:9 1080p/720p, 9:16 vertical, 1:1 quadrado, resolução customizada e FPS.
 - **Reprodução**: play/pause (`Espaço`), loop (`↻ Repetir`), `J/K/L`, avanço quadro a quadro (`,`/`.`), áudio de múltiplos clipes misturado via `ffplay`, playhead com auto-scroll.
@@ -83,7 +86,7 @@ cargo run --release
 cargo test
 ```
 
-Os testes cobrem parser/gerador SRT, posições de legenda, estimativa de exportação, `atempo`, exportação completa (MP4 com velocidade + overlay com keyframes/transição/chroma key + ajustes de cor + efeito de voz + legenda + texto, MP3 e GIF) validada via `ffprobe`, probe/extração de quadros/waveform, round-trip de arquivo de projeto e comparação de versões/asset de atualização. Há também testes ignorados sob demanda para transcrição real com Whisper (`OPENREEL_SPEECH_FIXTURE=... cargo test -- --ignored`) e consulta ao vivo do GitHub Releases. Testes que dependem de FFmpeg são pulados automaticamente se ele não estiver instalado.
+Os testes cobrem parser/gerador SRT, posições de legenda, estimativa de exportação, `atempo`, exportação completa (MP4 com xfade entre clipes + velocidade + overlay com keyframes/transição/chroma key/máscara + ducking + ajustes de cor + efeito de voz + legenda + texto, MP3 e GIF) validada via `ffprobe`, probe/extração de quadros/waveform, round-trip de arquivo de projeto e comparação de versões/asset de atualização. Há também testes ignorados sob demanda para transcrição real com Whisper (`OPENREEL_SPEECH_FIXTURE=... cargo test -- --ignored`) e consulta ao vivo do GitHub Releases. Testes que dependem de FFmpeg são pulados automaticamente se ele não estiver instalado.
 
 ### Empacotamento
 
@@ -142,10 +145,10 @@ Código original deste repositório: Rust puro com UI `egui`, pipeline de previe
 
 ## Limitações conhecidas / próximos passos
 
-- As transições criativas são aplicadas na entrada/saída de cada clipe; transições cruzadas entre dois clipes adjacentes via `xfade` (com sobreposição) e transições de glitch/templates ainda não.
-- Máscaras de forma (círculo/retângulo/polígono) e remoção de fundo por IA ainda não; há chroma key por cor.
+- Transições cruzadas `xfade` funcionam entre clipes consecutivos da trilha principal com sobreposição; transições de glitch/templates e xfade em overlays ainda não.
+- Máscaras de forma disponíveis: círculo, oval, arredondado e diamante; polígonos customizados e remoção de fundo por IA ainda não (há chroma key por cor).
 - Keyframes cobrem transformação/opacidade de overlays; keyframes de texto, filtros de cor, volume e efeitos ainda não têm UI dedicada.
-- Uma trilha por tipo (Vídeo, Overlay, Texto, Legendas, Áudio); múltiplas lanes de overlay/áudio e ducking automático ainda não.
+- Uma trilha por tipo (Vídeo, Overlay, Texto, Legendas, Áudio); múltiplas lanes de overlay/áudio ainda não. O ducking automático usa 35% fixo (sem curvas de atenuação).
 - Sem biblioteca de músicas/figurinhas, armazenamento em nuvem/colaboração ou recursos de IA generativa (geração de imagens/vídeos/avatares).
 - A transcrição automática requer download do modelo Whisper na primeira utilização (Rápido 81 MB, Melhor 264 MB, Máximo 539 MB) e roda em CPU local; a velocidade depende do hardware.
 - No Linux, o app usa `xdg-desktop-portal` para diálogos; o pacote `.deb` foi gerado com compressão zstd (suportada em Debian/Ubuntu modernos).

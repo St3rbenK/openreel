@@ -376,9 +376,15 @@ fn timeline_audio(project: &Project, cancel: &AtomicBool) -> Result<Vec<f32>, St
             chain.push_str(&format!(",afade=t=out:st={st:.3}:d={fade_out:.3}"));
         }
         let delay_ms = (clip.start.max(0.0) * 1000.0).round() as u64;
-        chain.push_str(&format!(
-            ",adelay=delays={delay_ms}:all=1,volume={vol:.4}[{label}]"
-        ));
+        if let Some(duck) = crate::effects::duck_volume_expr(project, clip, 0.0) {
+            chain.push_str(&format!(
+                ",adelay=delays={delay_ms}:all=1,volume='({duck})*{vol:.4}':eval=frame[{label}]"
+            ));
+        } else {
+            chain.push_str(&format!(
+                ",adelay=delays={delay_ms}:all=1,volume={vol:.4}[{label}]"
+            ));
+        }
         filters.push(chain);
         labels.push(label);
         idx += 1;
@@ -531,6 +537,7 @@ mod tests {
             height: 720,
             fps: 30.0,
             assets: vec![asset.clone()],
+            auto_duck: None,
             clips: vec![Clip {
                 id: "c1".into(),
                 asset_id: id,

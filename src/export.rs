@@ -1,10 +1,11 @@
 use crate::effects::{
-    atempo_chain, audio_fx_filters, chroma_filter, color_filters, keyframe_expr, transition_exprs,
-    video_fade_filters,
+    atempo_chain, audio_fx_filters, chroma_filter, color_filters, duck_volume_expr, keyframe_expr,
+    mask_filter, transition_exprs, video_fade_filters,
 };
 use crate::media::find_binary;
-use crate::model::{uid, MediaKind, Project, TrackId};
+use crate::model::{uid, MediaAsset, MediaKind, Project, TrackId};
 use crate::text_render::render_text_png;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -217,6 +218,187 @@ fn fps_fmt(v: f64) -> String {
     }
 }
 
+struct VisualChainInfo {
+    chain: String,
+    label: String,
+    x_expr: String,
+    y_expr: String,
+}
+
+fn build_visual_chain(
+    idx: usize,
+    clip: &crate::model::Clip,
+    asset: &MediaAsset,
+    width: u32,
+    height: u32,
+    fps: f64,
+) -> VisualChainInfo {
+    let speed = if asset.kind == MediaKind::Image {
+        1.0
+    } else {
+        clip.speed()
+    };
+    let dur = clip.duration.max(0.01);
+    let is_overlay = clip.track == TrackId::Overlay;
+    let label = format!("cs{idx}");
+    let mut chain = format!("[{idx}:v]");
+    if clip.fit_cover() {
+        chain.push_str(&format!(
+            "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},format=rgba"
+        ));
+    } else {
+        chain.push_str(&format!(
+            "scale={width}:{height}:force_original_aspect_ratio=decrease,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0"
+        ));
+    }
+    if let Some(chroma) = chroma_filter(clip) {
+        chain.push(',');
+        chain.push_str(&chroma);
+    }
+    let color = color_filters(clip).join(",");
+    if !color.is_empty() {
+        chain.push(',');
+        chain.push_str(&color);
+    }
+    if let Some(mask) = mask_filter(clip) {
+        chain.push(',');
+        chain.push_str(&mask);
+    }
+    chain.push_str(&format!(",fps={}", fps_fmt(fps)));
+    if (speed - 1.0).abs() > 1e-4 {
+        chain.push_str(&format!(",setpts=PTS/{speed:.4}"));
+    }
+    chain.push_str(&format!(",trim=duration={dur:.3},setpts=PTS-STARTPTS"));
+    let fades = video_fade_filters(clip, is_overlay).join(",");
+    if !fades.is_empty() {
+        chain.push(',');
+        chain.push_str(&fades);
+    }
+    let kind = clip.transition_kind();
+    if !is_overlay && (kind == "fade" || kind == "fade_white") {
+        let d = clip.transition_duration();
+        let fade_color = if kind == "fade_white" {
+            "white"
+        } else {
+            "black"
+        };
+        chain.push_str(&format!(
+            ",fade=t=in:st=0:d={d:.3}:color={fade_color},fade=t=out:st={:.3}:d={d:.3}:color={fade_color}",
+            (dur - d).max(0.0)
+        ));
+    }
+    let (trans_dx, trans_dy, trans_scale, _trans_alpha) = transition_exprs(clip, "t");
+    let trans_alpha_geq = transition_exprs(clip, "T").3;
+
+    let base_scale = if is_overlay {
+        clip.transform_scale()
+    } else {
+        1.0
+    };
+    let kf_scale = if is_overlay {
+        keyframe_expr(&clip.keyframes, |k| k.scale, "t")
+    } else {
+        None
+    };
+    let scale_base_expr = kf_scale
+        .clone()
+        .unwrap_or_else(|| format!("{base_scale:.6}"));
+    let scale_expr = if let Some(ts) = &trans_scale {
+        format!("({scale_base_expr})*({ts})")
+    } else {
+        scale_base_expr
+    };
+    let dynamic_scale = kf_scale.is_some() || trans_scale.is_some();
+    if dynamic_scale {
+        chain.push_str(&format!(
+            ",scale=w='max(2,iw*({scale_expr}))':h='max(2,ih*({scale_expr}))':eval=frame"
+        ));
+    } else if (base_scale - 1.0).abs() > 1e-4 {
+        chain.push_str(&format!(",scale=iw*{base_scale:.4}:ih*{base_scale:.4}"));
+    }
+
+    let rotation = if is_overlay {
+        clip.transform_rotation()
+    } else {
+        0.0
+    };
+    let kf_rot = if is_overlay {
+        keyframe_expr(&clip.keyframes, |k| k.rotation.to_radians(), "t")
+    } else {
+        None
+    };
+    if let Some(rot_expr) = kf_rot {
+        chain.push_str(&format!(",rotate='{rot_expr}':c=none"));
+    } else if rotation.abs() > 0.01 {
+        let rad = rotation.to_radians();
+        chain.push_str(&format!(",rotate={rad:.5}:c=none"));
+    }
+
+    let kf_opacity = if is_overlay {
+        keyframe_expr(&clip.keyframes, |k| k.opacity, "T")
+    } else {
+        None
+    };
+    let static_opacity = if is_overlay {
+        clip.transform_opacity()
+    } else {
+        1.0
+    };
+    let overlay_transition_alpha = if is_overlay { trans_alpha_geq } else { None };
+    let needs_geq = kf_opacity.is_some()
+        || overlay_transition_alpha.is_some()
+        || (is_overlay && static_opacity < 0.999);
+    if needs_geq {
+        let mut alpha = kf_opacity.unwrap_or_else(|| format!("{static_opacity:.6}"));
+        if let Some(ta) = &overlay_transition_alpha {
+            alpha = format!("({alpha})*({ta})");
+        }
+        chain.push_str(&format!(
+            ",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"
+        ));
+    }
+    chain.push_str(&format!("[{label}]"));
+
+    let kf_px = if is_overlay {
+        keyframe_expr(&clip.keyframes, |k| k.pos_x, "t")
+    } else {
+        None
+    };
+    let kf_py = if is_overlay {
+        keyframe_expr(&clip.keyframes, |k| k.pos_y, "t")
+    } else {
+        None
+    };
+    let px_expr = kf_px.unwrap_or_else(|| {
+        if is_overlay {
+            format!("{:.6}", clip.transform_pos_x())
+        } else {
+            "0.5".into()
+        }
+    });
+    let py_expr = kf_py.unwrap_or_else(|| {
+        if is_overlay {
+            format!("{:.6}", clip.transform_pos_y())
+        } else {
+            "0.5".into()
+        }
+    });
+    let mut x_expr = format!("(main_w-overlay_w)*({px_expr})");
+    if let Some(dx) = &trans_dx {
+        x_expr = format!("{x_expr}+({dx})*main_w");
+    }
+    let mut y_expr = format!("(main_h-overlay_h)*({py_expr})");
+    if let Some(dy) = &trans_dy {
+        y_expr = format!("{y_expr}+({dy})*main_h");
+    }
+    VisualChainInfo {
+        chain,
+        label,
+        x_expr,
+        y_expr,
+    }
+}
+
 /// Render the project to an MP4 file using FFmpeg filter_complex.
 /// `on_progress` receives a fraction in 0..=1 as FFmpeg writes frames.
 pub fn export_project(
@@ -391,175 +573,166 @@ pub fn export_project(
         fps_fmt(fps)
     ));
 
-    let mut base_label = "base0".to_string();
-    let mut stage_count = 0usize;
-
+    let mut visual_chains: HashMap<String, VisualChainInfo> = HashMap::new();
     for input in inputs
         .iter()
         .filter(|i| matches!(i.clip.track, TrackId::Video | TrackId::Overlay))
     {
-        let clip = &input.clip;
-        let start = clip.start.max(0.0);
-        let dur = clip.duration.max(0.01);
-        let speed = if input.asset.kind == MediaKind::Image {
-            1.0
-        } else {
-            clip.speed()
-        };
-        let is_overlay = clip.track == TrackId::Overlay;
-        let vlabel = format!("v{}", input.idx);
-        let mut chain = format!("[{}:v]", input.idx);
-        if clip.fit_cover() {
-            chain.push_str(&format!(
-                "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},format=rgba"
-            ));
-        } else {
-            chain.push_str(&format!(
-                "scale={width}:{height}:force_original_aspect_ratio=decrease,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0"
-            ));
-        }
-        if let Some(chroma) = chroma_filter(clip) {
-            chain.push(',');
-            chain.push_str(&chroma);
-        }
-        let color = color_filters(clip).join(",");
-        if !color.is_empty() {
-            chain.push(',');
-            chain.push_str(&color);
-        }
-        chain.push_str(&format!(",fps={}", fps_fmt(fps)));
-        if (speed - 1.0).abs() > 1e-4 {
-            chain.push_str(&format!(",setpts=PTS/{speed:.4}"));
-        }
-        chain.push_str(&format!(",trim=duration={dur:.3},setpts=PTS-STARTPTS"));
-        let fades = video_fade_filters(clip, is_overlay).join(",");
-        if !fades.is_empty() {
-            chain.push(',');
-            chain.push_str(&fades);
-        }
-        let kind = clip.transition_kind();
-        if !is_overlay && (kind == "fade" || kind == "fade_white") {
-            let d = clip.transition_duration();
-            let color = if kind == "fade_white" {
-                "white"
-            } else {
-                "black"
-            };
-            chain.push_str(&format!(
-                ",fade=t=in:st=0:d={d:.3}:color={color},fade=t=out:st={:.3}:d={d:.3}:color={color}",
-                (dur - d).max(0.0)
-            ));
-        }
-        let (trans_dx, trans_dy, trans_scale, _trans_alpha) = transition_exprs(clip, "t");
-        let trans_alpha_geq = transition_exprs(clip, "T").3;
+        let info = build_visual_chain(input.idx, &input.clip, &input.asset, width, height, fps);
+        filters.push(info.chain.clone());
+        visual_chains.insert(input.clip.id.clone(), info);
+    }
 
-        let base_scale = if is_overlay {
-            clip.transform_scale()
-        } else {
-            1.0
+    struct XfadeStep {
+        kind: String,
+        overlap: f64,
+    }
+    struct MainGroup {
+        ids: Vec<String>,
+        steps: Vec<XfadeStep>,
+    }
+    let mut main_clips: Vec<crate::model::Clip> = clips
+        .iter()
+        .filter(|c| c.track == TrackId::Video && visual_chains.contains_key(&c.id))
+        .cloned()
+        .collect();
+    main_clips.sort_by(|a, b| {
+        a.start
+            .partial_cmp(&b.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut groups: Vec<MainGroup> = Vec::new();
+    let mut mi = 0usize;
+    while mi < main_clips.len() {
+        let mut group = MainGroup {
+            ids: vec![main_clips[mi].id.clone()],
+            steps: Vec::new(),
         };
-        let kf_scale = if is_overlay {
-            keyframe_expr(&clip.keyframes, |k| k.scale, "t")
-        } else {
-            None
-        };
-        let scale_base_expr = kf_scale
-            .clone()
-            .unwrap_or_else(|| format!("{base_scale:.6}"));
-        let scale_expr = if let Some(ts) = &trans_scale {
-            format!("({scale_base_expr})*({ts})")
-        } else {
-            scale_base_expr
-        };
-        let dynamic_scale = kf_scale.is_some() || trans_scale.is_some();
-        if dynamic_scale {
-            chain.push_str(&format!(
-                ",scale=w='max(2,iw*({scale_expr}))':h='max(2,ih*({scale_expr}))':eval=frame"
-            ));
-        } else if (base_scale - 1.0).abs() > 1e-4 {
-            chain.push_str(&format!(",scale=iw*{base_scale:.4}:ih*{base_scale:.4}"));
-        }
-
-        let rotation = if is_overlay {
-            clip.transform_rotation()
-        } else {
-            0.0
-        };
-        let kf_rot = if is_overlay {
-            keyframe_expr(&clip.keyframes, |k| k.rotation.to_radians(), "t")
-        } else {
-            None
-        };
-        if let Some(rot_expr) = kf_rot {
-            chain.push_str(&format!(",rotate='{rot_expr}':c=none"));
-        } else if rotation.abs() > 0.01 {
-            let rad = rotation.to_radians();
-            chain.push_str(&format!(",rotate={rad:.5}:c=none"));
-        }
-
-        let kf_opacity = if is_overlay {
-            keyframe_expr(&clip.keyframes, |k| k.opacity, "T")
-        } else {
-            None
-        };
-        let static_opacity = if is_overlay {
-            clip.transform_opacity()
-        } else {
-            1.0
-        };
-        let overlay_transition_alpha = if is_overlay { trans_alpha_geq } else { None };
-        let needs_geq = kf_opacity.is_some()
-            || overlay_transition_alpha.is_some()
-            || (is_overlay && static_opacity < 0.999);
-        if needs_geq {
-            let mut alpha = kf_opacity.unwrap_or_else(|| format!("{static_opacity:.6}"));
-            if let Some(ta) = &overlay_transition_alpha {
-                alpha = format!("({alpha})*({ta})");
+        let mut cur = mi;
+        while cur + 1 < main_clips.len() {
+            let a = &main_clips[cur];
+            let b = &main_clips[cur + 1];
+            if let Some(kind) = a.xfade.as_deref() {
+                if crate::effects::valid_xfade(kind) {
+                    let overlap = a.start + a.duration - b.start;
+                    if overlap >= 0.05
+                        && overlap <= a.duration - 0.01
+                        && overlap <= b.duration - 0.01
+                    {
+                        group.steps.push(XfadeStep {
+                            kind: kind.to_string(),
+                            overlap,
+                        });
+                        group.ids.push(b.id.clone());
+                        cur += 1;
+                        continue;
+                    }
+                }
             }
-            chain.push_str(&format!(
-                ",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"
-            ));
+            break;
         }
-        chain.push_str(&format!(
-            ",tpad=start_duration={start:.3}:start_mode=add:color=black@0,setpts=PTS-STARTPTS[{vlabel}]"
-        ));
-        filters.push(chain);
+        groups.push(group);
+        mi = cur + 1;
+    }
 
+    let mut base_label = "base0".to_string();
+    let mut stage_count = 0usize;
+
+    for (gi, group) in groups.iter().enumerate() {
+        let first = project
+            .clip(&group.ids[0])
+            .cloned()
+            .unwrap_or_else(|| main_clips[0].clone());
         let next_base = format!("base{}", stage_count + 1);
-        let kf_px = if is_overlay {
-            keyframe_expr(&clip.keyframes, |k| k.pos_x, "t")
+        if group.ids.len() == 1 {
+            let Some(info) = visual_chains.get(&group.ids[0]) else {
+                continue;
+            };
+            let clip_start = first.start.max(0.0);
+            let vlabel = format!("vt{gi}");
+            filters.push(format!(
+                "[{}]tpad=start_duration={clip_start:.3}:start_mode=add:color=black@0,setpts=PTS-STARTPTS[{vlabel}]",
+                info.label
+            ));
+            filters.push(format!(
+                "[{base_label}][{vlabel}]overlay=x='{}':y='{}':eof_action=pass[{next_base}]",
+                info.x_expr, info.y_expr
+            ));
         } else {
-            None
-        };
-        let kf_py = if is_overlay {
-            keyframe_expr(&clip.keyframes, |k| k.pos_y, "t")
-        } else {
-            None
-        };
-        let px_expr = kf_px.unwrap_or_else(|| {
-            if is_overlay {
-                format!("{:.6}", clip.transform_pos_x())
-            } else {
-                "0.5".into()
+            let mut prev_label = String::new();
+            let mut prefix_dur = 0.0_f64;
+            for (j, cid) in group.ids.iter().enumerate() {
+                let Some(clip) = project.clip(cid).cloned() else {
+                    continue;
+                };
+                let Some(info) = visual_chains.get(cid) else {
+                    continue;
+                };
+                let dur = clip.duration.max(0.01);
+                let bg_label = format!("gbg{gi}_{j}");
+                let g_label = format!("gg{gi}_{j}");
+                filters.push(format!(
+                    "color=c=black@0:s={width}x{height}:r={}:d={dur:.3}[{bg_label}]",
+                    fps_fmt(fps)
+                ));
+                filters.push(format!(
+                    "[{bg_label}][{}]overlay=x='{}':y='{}':shortest=1,format=rgba[{g_label}]",
+                    info.label, info.x_expr, info.y_expr
+                ));
+                if j == 0 {
+                    prev_label = g_label;
+                    prefix_dur = dur;
+                } else {
+                    let step = &group.steps[j - 1];
+                    let overlap = step.overlap.min((prefix_dur - 0.001).max(0.01)).max(0.01);
+                    let offset = (prefix_dur - overlap).max(0.0);
+                    let xf_label = format!("gx{gi}_{j}");
+                    filters.push(format!(
+                        "[{prev_label}][{g_label}]xfade=transition={}:duration={overlap:.3}:offset={offset:.3}[{xf_label}]",
+                        step.kind
+                    ));
+                    prev_label = xf_label;
+                    prefix_dur = offset + dur;
+                }
             }
-        });
-        let py_expr = kf_py.unwrap_or_else(|| {
-            if is_overlay {
-                format!("{:.6}", clip.transform_pos_y())
-            } else {
-                "0.5".into()
-            }
-        });
-        let mut x_expr = format!("(main_w-overlay_w)*({px_expr})");
-        if let Some(dx) = &trans_dx {
-            x_expr = format!("{x_expr}+({dx})*main_w");
+            let clip_start = first.start.max(0.0);
+            let vlabel = format!("vg{gi}");
+            filters.push(format!(
+                "[{prev_label}]tpad=start_duration={clip_start:.3}:start_mode=add:color=black@0,setpts=PTS-STARTPTS[{vlabel}]"
+            ));
+            filters.push(format!(
+                "[{base_label}][{vlabel}]overlay=0:0:eof_action=pass[{next_base}]"
+            ));
         }
-        let mut y_expr = format!("(main_h-overlay_h)*({py_expr})");
-        if let Some(dy) = &trans_dy {
-            y_expr = format!("{y_expr}+({dy})*main_h");
-        }
+        base_label = next_base;
+        stage_count += 1;
+    }
+
+    // Overlay track clips on top of the main video composition.
+    let mut overlays: Vec<&InputRef> = inputs
+        .iter()
+        .filter(|i| i.clip.track == TrackId::Overlay)
+        .collect();
+    overlays.sort_by(|a, b| {
+        a.clip
+            .start
+            .partial_cmp(&b.clip.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for input in overlays {
+        let Some(info) = visual_chains.get(&input.clip.id) else {
+            continue;
+        };
+        let start = input.clip.start.max(0.0);
+        let vlabel = format!("vo{}", input.idx);
         filters.push(format!(
-            "[{base_label}][{vlabel}]overlay=x='{x_expr}':y='{y_expr}':eof_action=pass[{next_base}]"
+            "[{}]tpad=start_duration={start:.3}:start_mode=add:color=black@0,setpts=PTS-STARTPTS[{vlabel}]",
+            info.label
+        ));
+        let next_base = format!("base{}", stage_count + 1);
+        filters.push(format!(
+            "[{base_label}][{vlabel}]overlay=x='{}':y='{}':eof_action=pass[{next_base}]",
+            info.x_expr, info.y_expr
         ));
         base_label = next_base;
         stage_count += 1;
@@ -634,9 +807,15 @@ pub fn export_project(
             let st = (clip.duration - fade_out).max(0.0);
             chain.push_str(&format!(",afade=t=out:st={st:.3}:d={fade_out:.3}"));
         }
-        chain.push_str(&format!(
-            ",adelay=delays={delay_ms}:all=1,volume={vol:.4}[{alabel}]"
-        ));
+        if let Some(duck) = duck_volume_expr(project, clip, 0.0) {
+            chain.push_str(&format!(
+                ",adelay=delays={delay_ms}:all=1,volume='({duck})*{vol:.4}':eval=frame[{alabel}]"
+            ));
+        } else {
+            chain.push_str(&format!(
+                ",adelay=delays={delay_ms}:all=1,volume={vol:.4}[{alabel}]"
+            ));
+        }
         filters.push(chain);
         audio_labels.push(alabel);
     }
@@ -860,9 +1039,15 @@ fn export_mp3(
             chain.push_str(&fx);
         }
         let delay_ms = (clip.start.max(0.0) * 1000.0).round() as u64;
-        chain.push_str(&format!(
-            ",adelay=delays={delay_ms}:all=1,volume={vol:.4}[{label}]"
-        ));
+        if let Some(duck) = duck_volume_expr(project, clip, 0.0) {
+            chain.push_str(&format!(
+                ",adelay=delays={delay_ms}:all=1,volume='({duck})*{vol:.4}':eval=frame[{label}]"
+            ));
+        } else {
+            chain.push_str(&format!(
+                ",adelay=delays={delay_ms}:all=1,volume={vol:.4}[{label}]"
+            ));
+        }
         filters.push(chain);
         labels.push(label);
         idx += 1;
@@ -1069,6 +1254,7 @@ mod tests {
             height: 360,
             fps: 30.0,
             assets: vec![video, image],
+            auto_duck: Some(true),
             clips: vec![
                 crate::model::Clip {
                     id: "c1".into(),
@@ -1098,6 +1284,7 @@ mod tests {
                     audio_preset: Some("vocal".into()),
                     transition: Some("zoom_in".into()),
                     transition_duration: Some(0.25),
+                    xfade: Some("wipeleft".into()),
                     ..Default::default()
                 },
                 crate::model::Clip {
@@ -1124,6 +1311,7 @@ mod tests {
                     pos_y: Some(0.35),
                     rotation: Some(12.0),
                     opacity: Some(0.8),
+                    mask: Some("circle".into()),
                     chroma_key: Some("#0000ff".into()),
                     chroma_similarity: Some(0.1),
                     chroma_blend: Some(0.05),
@@ -1147,6 +1335,28 @@ mod tests {
                             opacity: 1.0,
                         },
                     ],
+                    ..Default::default()
+                },
+                crate::model::Clip {
+                    id: "c4".into(),
+                    asset_id: "a1".into(),
+                    track: TrackId::Video,
+                    start: 1.2,
+                    duration: 1.0,
+                    in_point: 1.5,
+                    volume: Some(0.5),
+                    speed: Some(1.0),
+                    ..Default::default()
+                },
+                crate::model::Clip {
+                    id: "c5".into(),
+                    asset_id: "a1".into(),
+                    track: TrackId::Audio,
+                    start: 0.0,
+                    duration: 2.0,
+                    in_point: 0.0,
+                    volume: Some(0.4),
+                    speed: Some(1.0),
                     ..Default::default()
                 },
                 crate::model::Clip {
@@ -1213,7 +1423,7 @@ mod tests {
             .find_map(|l| l.strip_prefix("duration="))
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(0.0);
-        assert!((duration - 1.5).abs() < 0.25, "duration: {duration}");
+        assert!((duration - 2.2).abs() < 0.3, "duration: {duration}");
 
         // Audio-only MP3
         let mp3 = dir.join("out.mp3");

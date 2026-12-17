@@ -157,6 +157,12 @@ pub struct Clip {
     /// Keyframes for overlay transforms (local time in seconds, 0..duration).
     #[serde(default)]
     pub keyframes: Vec<Keyframe>,
+    /// Cross-fade (FFmpeg xfade) transition to the next clip on the main track.
+    #[serde(default)]
+    pub xfade: Option<String>,
+    /// Shape mask for visual clips: circle, oval, rounded, diamond.
+    #[serde(default)]
+    pub mask: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,6 +215,8 @@ impl Default for Clip {
             transition: None,
             transition_duration: None,
             keyframes: Vec::new(),
+            xfade: None,
+            mask: None,
         }
     }
 }
@@ -345,6 +353,9 @@ pub struct Project {
     pub fps: f64,
     pub assets: Vec<MediaAsset>,
     pub clips: Vec<Clip>,
+    /// Lower audio-track music automatically while video clips have sound.
+    #[serde(default)]
+    pub auto_duck: Option<bool>,
 }
 
 impl Default for Project {
@@ -356,6 +367,7 @@ impl Default for Project {
             fps: 30.0,
             assets: Vec::new(),
             clips: Vec::new(),
+            auto_duck: None,
         }
     }
 }

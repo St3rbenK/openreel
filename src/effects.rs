@@ -318,3 +318,124 @@ pub fn keyframe_expr(
     let v0 = get(&kfs[0]);
     Some(format!("if(lt({var},{:.4}),{v0:.6},{expr})", kfs[0].t))
 }
+
+/// Shape masks available for visual clips.
+pub const MASKS: [(&str, &str); 5] = [
+    ("none", "Nenhuma"),
+    ("circle", "Círculo"),
+    ("oval", "Oval"),
+    ("rounded", "Arredondado"),
+    ("diamond", "Diamante"),
+];
+
+/// FFmpeg `geq` alpha mask for the selected shape (normalized to canvas W/H).
+pub fn mask_filter(clip: &Clip) -> Option<String> {
+    let kind = clip.mask.as_deref().unwrap_or("none");
+    let expr = match kind {
+        "circle" => "if(lte(pow(X-W/2,2)+pow(Y-H/2,2),pow(min(W,H)/2,2)),1,0)".to_string(),
+        "oval" => "if(lte(pow((X-W/2)/(W/2),2)+pow((Y-H/2)/(H/2),2),1),1,0)".to_string(),
+        "rounded" => {
+            let r = "(min(W,H)*0.18)";
+            format!(
+                "if(lte(pow(max(abs(X-W/2)-(W/2-{r}),0),2)+pow(max(abs(Y-H/2)-(H/2-{r}),0),2),pow({r},2)),1,0)"
+            )
+        }
+        "diamond" => "if(lte(abs(X-W/2)/(W/2)+abs(Y-H/2)/(H/2),1),1,0)".to_string(),
+        _ => return None,
+    };
+    Some(format!(
+        "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({expr})'"
+    ))
+}
+
+/// Cross-clip xfade transitions between adjacent clips on the main video track.
+pub const XFADE_TRANSITIONS: [(&str, &str); 18] = [
+    ("fade", "Fade"),
+    ("dissolve", "Dissolver"),
+    ("fadeblack", "Fade preto"),
+    ("fadewhite", "Fade branco"),
+    ("wipeleft", "Wipe ←"),
+    ("wiperight", "Wipe →"),
+    ("wipeup", "Wipe ↑"),
+    ("wipedown", "Wipe ↓"),
+    ("slideleft", "Slide ←"),
+    ("slideright", "Slide →"),
+    ("slideup", "Slide ↑"),
+    ("slidedown", "Slide ↓"),
+    ("circleopen", "Círculo abrindo"),
+    ("circleclose", "Círculo fechando"),
+    ("radial", "Radial"),
+    ("pixelize", "Pixelizar"),
+    ("smoothleft", "Suave ←"),
+    ("hblur", "Desfoque"),
+];
+
+fn is_xfade_kind(kind: &str) -> bool {
+    XFADE_TRANSITIONS.iter().any(|(id, _)| *id == kind)
+}
+
+pub fn valid_xfade(kind: &str) -> bool {
+    is_xfade_kind(kind)
+}
+
+/// Volume expression (0.35 while any video/overlay clip with sound is active).
+/// `time_shift` maps expression time to timeline time (0 for exports; start
+/// time for preview playback).
+pub fn duck_volume_expr(
+    project: &crate::model::Project,
+    clip: &Clip,
+    time_shift: f64,
+) -> Option<String> {
+    if project.auto_duck != Some(true) || clip.track != crate::model::TrackId::Audio {
+        return None;
+    }
+    let mut intervals: Vec<(f64, f64)> = Vec::new();
+    for c in &project.clips {
+        if !matches!(
+            c.track,
+            crate::model::TrackId::Video | crate::model::TrackId::Overlay
+        ) {
+            continue;
+        }
+        if c.volume.unwrap_or(1.0) <= 0.001 {
+            continue;
+        }
+        if project
+            .asset(&c.asset_id)
+            .map(|a| a.has_audio)
+            .unwrap_or(false)
+        {
+            intervals.push((c.start, c.start + c.duration));
+        }
+    }
+    if intervals.is_empty() {
+        return None;
+    }
+    intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if a <= last.1 + 0.02 {
+                last.1 = last.1.max(b);
+                continue;
+            }
+        }
+        merged.push((a, b));
+    }
+    let terms: Vec<String> = merged
+        .iter()
+        .filter_map(|(a, b)| {
+            let sa = (a - time_shift).max(0.0);
+            let sb = b - time_shift;
+            if sb <= 0.0 {
+                None
+            } else {
+                Some(format!("between(t,{sa:.3},{sb:.3})"))
+            }
+        })
+        .collect();
+    if terms.is_empty() {
+        return None;
+    }
+    Some(format!("if(gt({},0),0.35,1.0)", terms.join("+")))
+}

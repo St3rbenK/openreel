@@ -1052,7 +1052,10 @@ impl OpenReelApp {
                 af_filters.push(tempo);
             }
             af_filters.extend(crate::effects::audio_fx_filters(&clip));
-            if (volume - 1.0).abs() > 0.001 {
+            let duck_expr = crate::effects::duck_volume_expr(&self.project, &clip, t);
+            if let Some(duck) = duck_expr {
+                af_filters.push(format!("volume='({duck})*{volume:.4}':eval=frame"));
+            } else if (volume - 1.0).abs() > 0.001 {
                 af_filters.push(format!("volume={volume:.4}"));
             }
             let fade_in = clip
@@ -1261,6 +1264,8 @@ impl OpenReelApp {
             transition: None,
             transition_duration: None,
             keyframes: Vec::new(),
+            xfade: None,
+            mask: None,
         };
         let mut next = self.project.clone();
         next.clips.push(clip.clone());
@@ -1354,6 +1359,8 @@ impl OpenReelApp {
             transition: None,
             transition_duration: None,
             keyframes: Vec::new(),
+            xfade: None,
+            mask: None,
         };
         let mut next = self.project.clone();
         next.clips.push(clip.clone());
@@ -1401,6 +1408,8 @@ impl OpenReelApp {
             transition: None,
             transition_duration: None,
             keyframes: Vec::new(),
+            xfade: None,
+            mask: None,
         };
         let mut next = self.project.clone();
         next.clips.push(clip.clone());
@@ -1472,6 +1481,8 @@ impl OpenReelApp {
                 transition: None,
                 transition_duration: None,
                 keyframes: Vec::new(),
+                xfade: None,
+                mask: None,
             });
         }
         self.commit(next);
@@ -1508,6 +1519,58 @@ impl OpenReelApp {
             Ok(()) => self.toast_msg(format!("Legendas salvas em {}", path.display()), false),
             Err(e) => self.toast_msg(format!("Não foi possível salvar o SRT: {e}"), true),
         }
+    }
+
+    fn set_xfade(&mut self, clip_id: &str, kind: Option<&str>, duration: f64) {
+        let mut main_clips: Vec<Clip> = self
+            .project
+            .clips
+            .iter()
+            .filter(|c| c.track == TrackId::Video)
+            .cloned()
+            .collect();
+        main_clips.sort_by(|a, b| {
+            a.start
+                .partial_cmp(&b.start)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let Some(pos) = main_clips.iter().position(|c| c.id == clip_id) else {
+            return;
+        };
+        let Some(next) = main_clips.get(pos + 1).cloned() else {
+            return;
+        };
+        let Some(a) = self.project.clip(clip_id).cloned() else {
+            return;
+        };
+        let new_kind = kind.and_then(|k| {
+            if k == "none" || !crate::effects::valid_xfade(k) {
+                None
+            } else {
+                Some(k.to_string())
+            }
+        });
+        let max_d = (a.duration.min(next.duration) * 0.8).max(0.05);
+        let new_d = if new_kind.is_some() {
+            duration.clamp(0.05, max_d)
+        } else {
+            0.0
+        };
+        let a_end = a.start + a.duration;
+        let desired_next_start = a_end - new_d;
+        let delta = desired_next_start - next.start;
+        let mut next_project = self.project.clone();
+        if delta.abs() > 1e-4 {
+            for c in &mut next_project.clips {
+                if c.id != a.id && c.start >= next.start - 0.001 {
+                    c.start = round2((c.start + delta).max(0.0));
+                }
+            }
+        }
+        if let Some(c) = next_project.clip_mut(clip_id) {
+            c.xfade = new_kind;
+        }
+        self.commit(next_project);
     }
 
     fn split_selected(&mut self) {
@@ -1970,6 +2033,9 @@ impl OpenReelApp {
             if let Some(chroma) = crate::effects::chroma_filter(clip) {
                 filter_parts.insert(0, chroma);
             }
+            if let Some(mask) = crate::effects::mask_filter(clip) {
+                filter_parts.push(mask);
+            }
             let extra_filters = filter_parts.join(",");
             let spawn_source = if asset.kind == MediaKind::Video {
                 source_time.max(0.0)
@@ -2080,6 +2146,34 @@ impl OpenReelApp {
                 layer.uploaded_version = version;
             }
         }
+        // Active cross-fade (xfade) transitions between adjacent main clips.
+        let mut xfade_info: HashMap<String, (String, f64)> = HashMap::new();
+        {
+            let mut mains: Vec<&Clip> = self
+                .project
+                .clips
+                .iter()
+                .filter(|c| c.track == TrackId::Video)
+                .collect();
+            mains.sort_by(|a, b| {
+                a.start
+                    .partial_cmp(&b.start)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for pair in mains.windows(2) {
+                let a = pair[0];
+                let b = pair[1];
+                if let Some(kind) = a.xfade.as_deref() {
+                    if crate::effects::valid_xfade(kind) {
+                        let overlap = a.start + a.duration - b.start;
+                        if overlap > 0.02 && t >= b.start && t < a.start + a.duration {
+                            let progress = ((t - b.start) / overlap).clamp(0.0, 1.0);
+                            xfade_info.insert(b.id.clone(), (kind.to_string(), progress));
+                        }
+                    }
+                }
+            }
+        }
         let stage_painter = painter.with_clip_rect(stage);
         for (clip, _asset, _source_time) in &active {
             if let Some(layer) = self.layers.get(&clip.id) {
@@ -2094,12 +2188,54 @@ impl OpenReelApp {
                         } else {
                             (1.0, 0.5, 0.5, 0.0, 1.0)
                         };
-                    let factor = (fade * base_opacity * trans_alpha).clamp(0.0, 1.0);
+                    let mut factor = (fade * base_opacity * trans_alpha).clamp(0.0, 1.0);
+                    let mut dx_f = trans_dx;
+                    let mut dy_f = trans_dy;
+                    let mut clip_painter = stage_painter.clone();
+                    if let Some((kind, progress)) = xfade_info.get(&clip.id) {
+                        let p = *progress as f32;
+                        let pf = *progress;
+                        match kind.as_str() {
+                            "wipeleft" => {
+                                let reveal = Rect::from_min_max(
+                                    pos2(stage.right() - stage.width() * p, stage.top()),
+                                    stage.max,
+                                );
+                                clip_painter = painter.with_clip_rect(stage.intersect(reveal));
+                            }
+                            "wiperight" => {
+                                let reveal = Rect::from_min_max(
+                                    stage.min,
+                                    pos2(stage.left() + stage.width() * p, stage.bottom()),
+                                );
+                                clip_painter = painter.with_clip_rect(stage.intersect(reveal));
+                            }
+                            "wipeup" => {
+                                let reveal = Rect::from_min_max(
+                                    pos2(stage.left(), stage.bottom() - stage.height() * p),
+                                    stage.max,
+                                );
+                                clip_painter = painter.with_clip_rect(stage.intersect(reveal));
+                            }
+                            "wipedown" => {
+                                let reveal = Rect::from_min_max(
+                                    stage.min,
+                                    pos2(stage.right(), stage.top() + stage.height() * p),
+                                );
+                                clip_painter = painter.with_clip_rect(stage.intersect(reveal));
+                            }
+                            "slideleft" => dx_f += 1.0 - pf,
+                            "slideright" => dx_f -= 1.0 - pf,
+                            "slideup" => dy_f += 1.0 - pf,
+                            "slidedown" => dy_f -= 1.0 - pf,
+                            _ => factor *= pf,
+                        }
+                    }
                     let tint = Color32::from_rgba_unmultiplied(
                         255,
                         255,
                         255,
-                        (factor * 255.0).round() as u8,
+                        (factor.clamp(0.0, 1.0) * 255.0).round() as u8,
                     );
                     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                     let scale_t = (base_scale * trans_scale) as f32;
@@ -2107,14 +2243,14 @@ impl OpenReelApp {
                     let rect_h = stage.height() * scale_t;
                     let left = stage.left()
                         + (stage.width() - rect_w) * base_px as f32
-                        + trans_dx as f32 * stage.width();
+                        + dx_f as f32 * stage.width();
                     let top = stage.top()
                         + (stage.height() - rect_h) * base_py as f32
-                        + trans_dy as f32 * stage.height();
+                        + dy_f as f32 * stage.height();
                     let rect = Rect::from_min_size(pos2(left, top), vec2(rect_w, rect_h));
                     let rot = base_rot as f32;
                     if rot.abs() < 0.01 {
-                        stage_painter.image(tex.id(), rect, uv, tint);
+                        clip_painter.image(tex.id(), rect, uv, tint);
                     } else {
                         let rad = rot.to_radians();
                         let (sin, cos) = rad.sin_cos();
@@ -2145,7 +2281,7 @@ impl OpenReelApp {
                             });
                         }
                         mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-                        stage_painter.add(egui::Shape::mesh(mesh));
+                        clip_painter.add(egui::Shape::mesh(mesh));
                     }
                 }
             }
@@ -3090,6 +3226,21 @@ impl OpenReelApp {
         }
 
         ui.separator();
+        ui.label(RichText::new("ÁUDIO").strong().size(10.0).color(COL_MUTED));
+        let duck_on = self.project.auto_duck == Some(true);
+        if small_toggle(ui, "Ducking automático (música sob voz)", duck_on) {
+            let mut next = self.project.clone();
+            next.auto_duck = if duck_on { None } else { Some(true) };
+            self.commit(next);
+        }
+        ui.label(
+            RichText::new(
+                "Abaixa clipes da trilha Áudio para 35% enquanto clipes de Vídeo/Overlay com som estiverem ativos. Aplicado no preview, exportação e transcrição.",
+            )
+            .size(9.5)
+            .color(COL_MUTED),
+        );
+        ui.separator();
         ui.label(RichText::new("RESUMO").strong().size(10.0).color(COL_MUTED));
         ui.horizontal(|ui| {
             ui.label(RichText::new("Duração").color(COL_MUTED).size(11.5));
@@ -3133,6 +3284,7 @@ impl OpenReelApp {
         let mut changed = false;
         let mut split_clicked = false;
         let mut delete_clicked = false;
+        let mut xfade_action: Option<(Option<String>, f64)> = None;
 
         ui.label(
             RichText::new(original.track.label().to_uppercase())
@@ -3489,6 +3641,98 @@ impl OpenReelApp {
                 }
             });
 
+            if original.track == TrackId::Video {
+                let mut mains: Vec<Clip> = self
+                    .project
+                    .clips
+                    .iter()
+                    .filter(|c| c.track == TrackId::Video)
+                    .cloned()
+                    .collect();
+                mains.sort_by(|a, b| {
+                    a.start
+                        .partial_cmp(&b.start)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                if let Some(pos) = mains.iter().position(|c| c.id == original.id) {
+                    if let Some(next) = mains.get(pos + 1) {
+                        ui.separator();
+                        ui.label(
+                            RichText::new("TRANSIÇÃO XFADE PARA O PRÓXIMO CLIPE")
+                                .strong()
+                                .size(10.0)
+                                .color(COL_MUTED),
+                        );
+                        let valid_kind = original
+                            .xfade
+                            .as_deref()
+                            .filter(|k| crate::effects::valid_xfade(k));
+                        let current_kind = valid_kind.unwrap_or("none");
+                        let max_d = (original.duration.min(next.duration) * 0.8).max(0.05);
+                        let overlap = (original.end() - next.start).max(0.0);
+                        let active_overlap = valid_kind.is_some() && overlap > 0.02;
+                        let current_d = if active_overlap {
+                            overlap.clamp(0.05, max_d)
+                        } else {
+                            0.35_f64.min(max_d)
+                        };
+                        let next_name = self
+                            .project
+                            .asset(&next.asset_id)
+                            .map(|a| a.name.clone())
+                            .unwrap_or_else(|| "próximo clipe".into());
+                        ui.label(
+                            RichText::new(format!("Próximo: {next_name}"))
+                                .size(9.5)
+                                .color(COL_MUTED),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            if choice_button(ui, "Nenhuma", current_kind == "none") {
+                                xfade_action = Some((None, 0.0));
+                            }
+                            for (id, label) in crate::effects::XFADE_TRANSITIONS {
+                                if choice_button(ui, label, current_kind == id) {
+                                    xfade_action = Some((Some(id.to_string()), current_d));
+                                }
+                            }
+                        });
+                        if current_kind != "none" {
+                            let mut td = current_d;
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Duração").size(11.0).color(COL_MUTED));
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut td)
+                                            .speed(0.05)
+                                            .range(0.05..=max_d)
+                                            .suffix(" s"),
+                                    )
+                                    .changed()
+                                {
+                                    xfade_action = Some((Some(current_kind.to_string()), td));
+                                }
+                            });
+                            if !active_overlap {
+                                ui.label(
+                                    RichText::new(
+                                        "Sem sobreposição com o próximo clipe: aumente a duração ou reposicione o clipe seguinte.",
+                                    )
+                                    .size(9.5)
+                                    .color(COL_MUTED),
+                                );
+                            }
+                        }
+                        ui.label(
+                            RichText::new(
+                                "Cria uma sobreposição entre este clipe e o próximo (a timeline encolhe). Renderizado com xfade no preview/exportação.",
+                            )
+                            .size(9.0)
+                            .color(COL_MUTED),
+                        );
+                    }
+                }
+            }
+
             ui.separator();
             ui.label(
                 RichText::new("CHROMA KEY")
@@ -3674,6 +3918,24 @@ impl OpenReelApp {
                         updated.opacity = Some(opacity);
                     }
                 }
+                ui.label(
+                    RichText::new("Máscara de forma")
+                        .size(10.5)
+                        .color(COL_MUTED),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let current_mask = updated.mask.clone().unwrap_or_else(|| "none".into());
+                    for (id, label) in crate::effects::MASKS {
+                        if choice_button(ui, label, current_mask == id) {
+                            updated.mask = if id == "none" {
+                                None
+                            } else {
+                                Some(id.to_string())
+                            };
+                            changed = true;
+                        }
+                    }
+                });
                 ui.horizontal(|ui| {
                     if ui
                         .add(
@@ -3882,6 +4144,9 @@ impl OpenReelApp {
                 *c = updated;
             }
             self.commit_coalesced(format!("clip:{}", original.id), next);
+        }
+        if let Some((kind, duration)) = xfade_action {
+            self.set_xfade(&original.id, kind.as_deref(), duration);
         }
 
         ui.separator();

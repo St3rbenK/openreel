@@ -124,6 +124,7 @@ mod tests {
             width: 1080,
             height: 1920,
             fps: 30.0,
+            auto_duck: None,
             assets: vec![MediaAsset {
                 id: "a1".into(),
                 name: "clip.mp4".into(),
