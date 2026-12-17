@@ -24,10 +24,7 @@
           </Component>
           <Directory Id="FFmpegFolder" Name="ffmpeg">
             <Component Id="FFmpegBinaries" Guid="2a6c6e7e-3f53-4a2e-9a4b-9d6f3a1b5c04" Win64="yes">
-              <File Id="FFmpegExe" Source="packaging\windows\ffmpeg\ffmpeg.exe" KeyPath="yes" />
-              <File Id="FFprobeExe" Source="packaging\windows\ffmpeg\ffprobe.exe" />
-              <File Id="FFplayExe" Source="packaging\windows\ffmpeg\ffplay.exe" />
-              <File Id="FFmpegLicense" Source="packaging\windows\ffmpeg\FFmpeg-LICENSE.txt" />
+              <!-- FFMPEG_FILES -->
             </Component>
           </Directory>
         </Directory>

@@ -112,21 +112,35 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
-          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
+          Invoke-WebRequest -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip' -OutFile $zip
           $extract = Join-Path $env:RUNNER_TEMP 'ffmpeg-extract'
           Expand-Archive -Path $zip -DestinationPath $extract -Force
           $bin = Get-ChildItem -Path $extract -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
           if (-not $bin) { throw 'ffmpeg.exe not found in archive' }
           $srcDir = $bin.DirectoryName
           $dst = 'packaging\windows\ffmpeg'
+          if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          foreach ($exe in @('ffmpeg.exe','ffprobe.exe','ffplay.exe')) {
-            $p = Join-Path $srcDir $exe
-            if (Test-Path $p) { Copy-Item $p (Join-Path $dst $exe) -Force }
-          }
-          $license = Get-ChildItem -Path $extract -Recurse -Filter 'LICENSE' | Select-Object -First 1
+          Copy-Item (Join-Path $srcDir '*') $dst -Force
+          $license = Get-ChildItem -Path $extract -Recurse -Include 'LICENSE*','COPYING*' | Select-Object -First 1
           if ($license) { Copy-Item $license.FullName (Join-Path $dst 'FFmpeg-LICENSE.txt') -Force }
-          Get-ChildItem $dst
+          else { Set-Content -Path (Join-Path $dst 'FFmpeg-LICENSE.txt') -Value 'FFmpeg is licensed under LGPL/GPL. See https://ffmpeg.org/legal.html' }
+          $files = Get-ChildItem $dst -File | Sort-Object Name
+          $lines = @()
+          $first = $true
+          foreach ($f in $files) {
+            $id = 'FFmpegFile_' + ($f.Name -replace '[^A-Za-z0-9]', '_')
+            if ($first) {
+              $lines += "              <File Id=`"$id`" Source=`"packaging\windows\ffmpeg\$($f.Name)`" KeyPath=`"yes`" />"
+              $first = $false
+            } else {
+              $lines += "              <File Id=`"$id`" Source=`"packaging\windows\ffmpeg\$($f.Name)`" />"
+            }
+          }
+          $wxs = Get-Content packaging\windows\openreel.wxs -Raw
+          $wxs = $wxs.Replace('<!-- FFMPEG_FILES -->', ($lines -join "`n"))
+          Set-Content -Path packaging\windows\openreel.wxs -Value $wxs -Encoding UTF8
+          Get-ChildItem $dst | Select-Object Name,Length
       - name: Build MSI installer with WiX
         shell: pwsh
         run: |
