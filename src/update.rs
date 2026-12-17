@@ -225,6 +225,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "consulta a API real do GitHub"]
+    fn live_latest_release_check() {
+        let info = check_latest().expect("GitHub release check failed");
+        assert_eq!(info.tag, "v0.2.0");
+        assert!(!info.assets.is_empty());
+        assert!(recommended_asset(&info.assets).is_some());
+    }
+
+    #[test]
     fn picks_platform_asset() {
         let assets = vec![
             ReleaseAsset {
