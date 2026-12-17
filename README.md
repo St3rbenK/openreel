@@ -99,7 +99,7 @@ Os testes cobrem parser/gerador SRT, posições de legenda, estimativa de export
 - **Ícones:** `packaging/make_icons.py` gera `packaging/icons/*.png`, `icon.icns` (via iconutil/sips) e `icon.ico` (multi-resolução) sem dependências externas.
 - **macOS:** `packaging/macos/build_macos.sh [binário]` gera `.app` + `.dmg` (suporta binário universal via `lipo`; `DMG_ARCH=universal` controla o nome do arquivo).
 - **Linux:** `packaging/linux/build_deb.sh` gera `.deb` e `packaging/linux/build_rpm.sh` gera `.rpm` com rpmbuild, ambos instalando ícones hicolor em 8 tamanhos e `.desktop` com `Exec=openreel %F`.
-- **Windows:** `build.rs` embute ícone e versão no `openreel.exe` via `winresource`; o workflow baixa o FFmpeg essentials e o inclui no MSI/ZIP; `packaging/windows/openreel.wxs` gera o `.msi` com WiX v3 (candle/light).
+- **Windows:** `build.rs` embute ícone e versão no `openreel.exe` via `winresource`; o workflow baixa o FFmpeg shared do BtbN FFmpeg Builds e o inclui no MSI/ZIP; `packaging/windows/openreel.wxs` gera o `.msi` com WiX v3 (candle/light).
 - **GitHub Actions:** `.github/workflows/release.yml` roda em tags `v*`, compila macOS universal, Linux e Windows, empacota DMG/MSI/ZIP/DEB/RPM/TAR.GZ e publica automaticamente no GitHub Releases.
 
 ## Atalhos de teclado

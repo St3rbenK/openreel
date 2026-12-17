@@ -52,6 +52,5 @@ respectivos repositórios para detalhes.
 No macOS e Linux, o OpenReel utiliza o executável do FFmpeg instalado no
 sistema ou configurado por `FFMPEG_PATH`/`FFPROBE_PATH`. No Windows, o
 instalador MSI e o ZIP portátil incluem uma build estática do FFmpeg
-(essentials build do gyan.dev, com `ffmpeg.exe`, `ffprobe.exe`, `ffplay.exe` e
-o arquivo de licença correspondente). O FFmpeg é um projeto separado sujeito
+(build shared GPL do BtbN FFmpeg Builds, com `ffmpeg.exe`, `ffprobe.exe`, `ffplay.exe`, DLLs e o arquivo de licença correspondente). O FFmpeg é um projeto separado sujeito
 às suas próprias licenças (LGPL/GPL dependendo da build).
