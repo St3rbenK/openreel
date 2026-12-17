@@ -1,4 +1,5 @@
 use crate::app_paths;
+use crate::autocaption;
 use crate::captions::{CaptionPosition, CAPTION_COLORS};
 use crate::export::{
     detect_hardware_encoder, encode_settings, estimated_size, export_project, ExportFormat,
@@ -54,10 +55,18 @@ enum TextPreset {
     Plain,
     Title,
     Label,
+    Highlight,
+    Neon,
 }
 
 impl TextPreset {
-    const ALL: [Self; 3] = [Self::Plain, Self::Title, Self::Label];
+    const ALL: [Self; 5] = [
+        Self::Plain,
+        Self::Title,
+        Self::Label,
+        Self::Highlight,
+        Self::Neon,
+    ];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -229,6 +238,13 @@ pub struct OpenReelApp {
     update_download_asset: Option<String>,
     ffmpeg_ok: bool,
     show_ffmpeg_help: bool,
+    auto_quality: autocaption::Quality,
+    auto_language: autocaption::Language,
+    autocaption_rx: Option<Receiver<autocaption::Event>>,
+    autocaption_cancel: Option<Arc<AtomicBool>>,
+    autocaption_status: String,
+    autocaption_progress: f32,
+    autocaption_busy: bool,
 }
 
 fn track_color(track: TrackId) -> Color32 {
@@ -464,6 +480,13 @@ impl OpenReelApp {
             update_download_asset: None,
             ffmpeg_ok: binary_available("ffmpeg") && binary_available("ffprobe"),
             show_ffmpeg_help: false,
+            auto_quality: autocaption::Quality::Fast,
+            auto_language: autocaption::Language::from_system(),
+            autocaption_rx: None,
+            autocaption_cancel: None,
+            autocaption_status: String::new(),
+            autocaption_progress: 0.0,
+            autocaption_busy: false,
         }
     }
 
@@ -1018,28 +1041,59 @@ impl OpenReelApp {
                 continue;
             };
             let ffplay = find_binary("ffplay");
-            let source = clip.in_point + (t - clip.start) * clip.speed();
-            let remaining = (clip.end() - t).max(0.05);
-            let volume = (clip.volume.unwrap_or(1.0).clamp(0.0, 1.0) * 100.0).round() as i32;
-            let spawned = Command::new(&ffplay)
-                .args([
-                    "-nodisp",
-                    "-autoexit",
-                    "-loglevel",
-                    "quiet",
-                    "-vn",
-                    "-volume",
-                    &volume.to_string(),
-                    "-ss",
-                    &format!("{:.3}", source.max(0.0)),
-                    "-t",
-                    &format!("{:.3}", remaining),
-                    &asset.path,
-                ])
+            let speed = clip.speed();
+            let source = clip.in_point + (t - clip.start) * speed;
+            let remaining_tl = (clip.end() - t).max(0.05);
+            let source_remaining = remaining_tl * speed;
+            let volume = clip.volume.unwrap_or(1.0).clamp(0.0, 4.0);
+            let mut af_filters: Vec<String> = Vec::new();
+            let tempo = crate::effects::atempo_chain(speed);
+            if !tempo.is_empty() {
+                af_filters.push(tempo);
+            }
+            af_filters.extend(crate::effects::audio_fx_filters(&clip));
+            if (volume - 1.0).abs() > 0.001 {
+                af_filters.push(format!("volume={volume:.4}"));
+            }
+            let fade_in = clip
+                .fade_in
+                .unwrap_or(0.0)
+                .clamp(0.0, clip.duration.max(0.0));
+            if fade_in > 0.01 && t <= clip.start + 0.05 {
+                af_filters.push(format!("afade=t=in:st=0:d={fade_in:.3}"));
+            }
+            let fade_out = clip
+                .fade_out
+                .unwrap_or(0.0)
+                .clamp(0.0, clip.duration.max(0.0));
+            if fade_out > 0.01 {
+                let d = fade_out.min(remaining_tl);
+                let st = (remaining_tl - d).max(0.0);
+                if d > 0.01 {
+                    af_filters.push(format!("afade=t=out:st={st:.3}:d={d:.3}"));
+                }
+            }
+            let af = af_filters.join(",");
+            let mut cmd = Command::new(&ffplay);
+            cmd.args([
+                "-nodisp",
+                "-autoexit",
+                "-loglevel",
+                "quiet",
+                "-vn",
+                "-ss",
+                &format!("{:.3}", source.max(0.0)),
+                "-t",
+                &format!("{:.3}", source_remaining),
+            ]);
+            if !af.is_empty() {
+                cmd.args(["-af", &af]);
+            }
+            cmd.arg(&asset.path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+                .stderr(Stdio::null());
+            let spawned = cmd.spawn();
             if let Ok(child) = spawned {
                 self.audio_children.insert(clip.id.clone(), child);
             }
@@ -1200,6 +1254,13 @@ impl OpenReelApp {
             temperature: None,
             video_fade_in: None,
             video_fade_out: None,
+            audio_preset: None,
+            chroma_key: None,
+            chroma_similarity: None,
+            chroma_blend: None,
+            transition: None,
+            transition_duration: None,
+            keyframes: Vec::new(),
         };
         let mut next = self.project.clone();
         next.clips.push(clip.clone());
@@ -1237,6 +1298,24 @@ impl OpenReelApp {
                 false,
                 true,
             ),
+            TextPreset::Highlight => (
+                "Destaque",
+                "#ffd60a",
+                (h * 0.06).round().max(24.0),
+                0.5,
+                0.78,
+                true,
+                true,
+            ),
+            TextPreset::Neon => (
+                "Neon",
+                "#22d3ee",
+                (h * 0.085).round().max(24.0),
+                0.5,
+                0.45,
+                true,
+                false,
+            ),
         };
         let clip = Clip {
             id: uid(),
@@ -1268,6 +1347,13 @@ impl OpenReelApp {
             temperature: None,
             video_fade_in: None,
             video_fade_out: None,
+            audio_preset: None,
+            chroma_key: None,
+            chroma_similarity: None,
+            chroma_blend: None,
+            transition: None,
+            transition_duration: None,
+            keyframes: Vec::new(),
         };
         let mut next = self.project.clone();
         next.clips.push(clip.clone());
@@ -1308,6 +1394,13 @@ impl OpenReelApp {
             temperature: None,
             video_fade_in: None,
             video_fade_out: None,
+            audio_preset: None,
+            chroma_key: None,
+            chroma_similarity: None,
+            chroma_blend: None,
+            transition: None,
+            transition_duration: None,
+            keyframes: Vec::new(),
         };
         let mut next = self.project.clone();
         next.clips.push(clip.clone());
@@ -1372,6 +1465,13 @@ impl OpenReelApp {
                 temperature: None,
                 video_fade_in: None,
                 video_fade_out: None,
+                audio_preset: None,
+                chroma_key: None,
+                chroma_similarity: None,
+                chroma_blend: None,
+                transition: None,
+                transition_duration: None,
+                keyframes: Vec::new(),
             });
         }
         self.commit(next);
@@ -1560,6 +1660,131 @@ impl OpenReelApp {
         self.preview_drag = None;
     }
 
+    fn start_autocaption(&mut self) {
+        if self.autocaption_busy {
+            return;
+        }
+        if self.total() <= 0.0 {
+            self.toast_msg("Adicione mídia à timeline antes de gerar legendas.", false);
+            return;
+        }
+        let has_audio = self.project.clips.iter().any(|c| {
+            matches!(c.track, TrackId::Audio | TrackId::Video | TrackId::Overlay)
+                && self
+                    .project
+                    .asset(&c.asset_id)
+                    .map(|a| a.has_audio)
+                    .unwrap_or(false)
+        });
+        if !has_audio {
+            self.toast_msg("Nenhum clipe com áudio na timeline para transcrever.", true);
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rx = autocaption::spawn(
+            self.project.clone(),
+            self.auto_quality,
+            self.auto_language,
+            cancel.clone(),
+        );
+        self.autocaption_rx = Some(rx);
+        self.autocaption_cancel = Some(cancel);
+        self.autocaption_busy = true;
+        self.autocaption_status = "Iniciando legenda automática…".into();
+        self.autocaption_progress = 0.0;
+    }
+
+    fn finish_autocaption(&mut self, cues: Vec<(f64, f64, String)>) {
+        if cues.is_empty() {
+            self.toast_msg("Nenhuma fala foi detectada no áudio.", false);
+            return;
+        }
+        let h = self.project.height as f64;
+        let count = cues.len();
+        let mut next = self.project.clone();
+        next.clips.retain(|c| c.track != TrackId::Caption);
+        for (start, end, text) in cues {
+            let duration = round2((end - start).max(0.3));
+            next.clips.push(Clip {
+                id: uid(),
+                asset_id: String::new(),
+                track: TrackId::Caption,
+                start: round2(start.max(0.0)),
+                duration,
+                in_point: 0.0,
+                volume: None,
+                text: Some(text),
+                color: Some("#ffffff".into()),
+                font_size: Some((h * 0.045).round().max(18.0)),
+                x: Some(0.5),
+                y: Some(CaptionPosition::Bottom.y()),
+                speed: None,
+                fade_in: None,
+                fade_out: None,
+                bold: Some(false),
+                background: Some(true),
+                ..Default::default()
+            });
+        }
+        self.commit(next);
+        self.browser_tab = BrowserTab::Captions;
+        self.toast_msg(
+            format!("{count} legenda(s) gerada(s) automaticamente com Whisper."),
+            false,
+        );
+    }
+
+    fn poll_autocaption(&mut self, ctx: &Context) {
+        if self.autocaption_rx.is_some() {
+            let mut messages = Vec::new();
+            if let Some(rx) = &self.autocaption_rx {
+                while let Ok(ev) = rx.try_recv() {
+                    messages.push(ev);
+                }
+            }
+            let mut finished: Option<Result<Vec<(f64, f64, String)>, String>> = None;
+            for ev in messages {
+                match ev {
+                    autocaption::Event::Downloading(p) => {
+                        self.autocaption_status = "Baixando modelo de fala (Whisper)…".into();
+                        self.autocaption_progress = p;
+                    }
+                    autocaption::Event::Reading => {
+                        self.autocaption_status = "Extraindo áudio da timeline…".into();
+                        self.autocaption_progress = 0.0;
+                    }
+                    autocaption::Event::Transcribing(p) => {
+                        self.autocaption_status = "Transcrevendo fala…".into();
+                        self.autocaption_progress = p;
+                    }
+                    autocaption::Event::Done(cues) => {
+                        finished = Some(Ok(cues));
+                    }
+                    autocaption::Event::Failed(e) => {
+                        finished = Some(Err(e));
+                    }
+                }
+            }
+            if let Some(result) = finished {
+                self.autocaption_rx = None;
+                self.autocaption_cancel = None;
+                self.autocaption_busy = false;
+                match result {
+                    Ok(cues) => self.finish_autocaption(cues),
+                    Err(e) => {
+                        if e.to_lowercase().contains("cancelad") {
+                            self.toast_msg("Geração de legendas cancelada.", false);
+                        } else {
+                            self.toast_msg(e, true);
+                        }
+                    }
+                }
+            } else if self.autocaption_rx.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+        }
+    }
+
     fn start_export(&mut self) {
         let total = self.total();
         if total <= 0.0 {
@@ -1741,7 +1966,11 @@ impl OpenReelApp {
                 clip.speed()
             };
             let fit_cover = clip.fit_cover();
-            let extra_filters = crate::effects::color_filters(clip).join(",");
+            let mut filter_parts = crate::effects::color_filters(clip);
+            if let Some(chroma) = crate::effects::chroma_filter(clip) {
+                filter_parts.insert(0, chroma);
+            }
+            let extra_filters = filter_parts.join(",");
             let spawn_source = if asset.kind == MediaKind::Video {
                 source_time.max(0.0)
             } else {
@@ -1857,7 +2086,15 @@ impl OpenReelApp {
                 if let Some(tex) = &layer.texture {
                     let local = (t - clip.start).max(0.0);
                     let fade = crate::effects::fade_factor(clip, local);
-                    let factor = (fade * clip.transform_opacity()).clamp(0.0, 1.0);
+                    let (trans_dx, trans_dy, trans_scale, trans_alpha) =
+                        crate::effects::transition_transform(clip, local);
+                    let (base_scale, base_px, base_py, base_rot, base_opacity) =
+                        if clip.track == TrackId::Overlay {
+                            clip.transform_at(local)
+                        } else {
+                            (1.0, 0.5, 0.5, 0.0, 1.0)
+                        };
+                    let factor = (fade * base_opacity * trans_alpha).clamp(0.0, 1.0);
                     let tint = Color32::from_rgba_unmultiplied(
                         255,
                         255,
@@ -1865,52 +2102,50 @@ impl OpenReelApp {
                         (factor * 255.0).round() as u8,
                     );
                     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                    if clip.track == TrackId::Overlay {
-                        let scale_t = clip.transform_scale() as f32;
-                        let rect_w = stage.width() * scale_t;
-                        let rect_h = stage.height() * scale_t;
-                        let left =
-                            stage.left() + (stage.width() - rect_w) * clip.transform_pos_x() as f32;
-                        let top =
-                            stage.top() + (stage.height() - rect_h) * clip.transform_pos_y() as f32;
-                        let rect = Rect::from_min_size(pos2(left, top), vec2(rect_w, rect_h));
-                        let rot = clip.transform_rotation() as f32;
-                        if rot.abs() < 0.01 {
-                            stage_painter.image(tex.id(), rect, uv, tint);
-                        } else {
-                            let rad = rot.to_radians();
-                            let (sin, cos) = rad.sin_cos();
-                            let center = rect.center();
-                            let corners = [
-                                rect.left_top(),
-                                rect.right_top(),
-                                rect.right_bottom(),
-                                rect.left_bottom(),
-                            ];
-                            let uvs = [
-                                pos2(0.0, 0.0),
-                                pos2(1.0, 0.0),
-                                pos2(1.0, 1.0),
-                                pos2(0.0, 1.0),
-                            ];
-                            let mut mesh = egui::Mesh::with_texture(tex.id());
-                            for (i, corner) in corners.iter().enumerate() {
-                                let v = *corner - center;
-                                let rotated = pos2(
-                                    center.x + v.x * cos - v.y * sin,
-                                    center.y + v.x * sin + v.y * cos,
-                                );
-                                mesh.vertices.push(egui::epaint::Vertex {
-                                    pos: rotated,
-                                    uv: uvs[i],
-                                    color: tint,
-                                });
-                            }
-                            mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-                            stage_painter.add(egui::Shape::mesh(mesh));
-                        }
+                    let scale_t = (base_scale * trans_scale) as f32;
+                    let rect_w = stage.width() * scale_t;
+                    let rect_h = stage.height() * scale_t;
+                    let left = stage.left()
+                        + (stage.width() - rect_w) * base_px as f32
+                        + trans_dx as f32 * stage.width();
+                    let top = stage.top()
+                        + (stage.height() - rect_h) * base_py as f32
+                        + trans_dy as f32 * stage.height();
+                    let rect = Rect::from_min_size(pos2(left, top), vec2(rect_w, rect_h));
+                    let rot = base_rot as f32;
+                    if rot.abs() < 0.01 {
+                        stage_painter.image(tex.id(), rect, uv, tint);
                     } else {
-                        stage_painter.image(tex.id(), stage, uv, tint);
+                        let rad = rot.to_radians();
+                        let (sin, cos) = rad.sin_cos();
+                        let center = rect.center();
+                        let corners = [
+                            rect.left_top(),
+                            rect.right_top(),
+                            rect.right_bottom(),
+                            rect.left_bottom(),
+                        ];
+                        let uvs = [
+                            pos2(0.0, 0.0),
+                            pos2(1.0, 0.0),
+                            pos2(1.0, 1.0),
+                            pos2(0.0, 1.0),
+                        ];
+                        let mut mesh = egui::Mesh::with_texture(tex.id());
+                        for (i, corner) in corners.iter().enumerate() {
+                            let v = *corner - center;
+                            let rotated = pos2(
+                                center.x + v.x * cos - v.y * sin,
+                                center.y + v.x * sin + v.y * cos,
+                            );
+                            mesh.vertices.push(egui::epaint::Vertex {
+                                pos: rotated,
+                                uv: uvs[i],
+                                color: tint,
+                            });
+                        }
+                        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                        stage_painter.add(egui::Shape::mesh(mesh));
                     }
                 }
             }
@@ -2227,6 +2462,10 @@ impl OpenReelApp {
         let mut export_srt = false;
         let mut select_caption: Option<(String, f64)> = None;
         let mut new_tab = self.browser_tab;
+        let mut auto_start = false;
+        let mut auto_cancel = false;
+        let mut auto_quality_sel: Option<autocaption::Quality> = None;
+        let mut auto_language_sel: Option<autocaption::Language> = None;
 
         egui::SidePanel::left("media_panel")
             .exact_width(252.0)
@@ -2460,6 +2699,18 @@ impl OpenReelApp {
                                             false,
                                             Color32::from_rgb(255, 214, 10),
                                         ),
+                                        TextPreset::Highlight => (
+                                            "Destaque",
+                                            14.0,
+                                            true,
+                                            Color32::from_rgb(255, 214, 10),
+                                        ),
+                                        TextPreset::Neon => (
+                                            "Neon",
+                                            17.0,
+                                            true,
+                                            Color32::from_rgb(34, 211, 238),
+                                        ),
                                     };
                                     let mut rich =
                                         RichText::new(label).size(size).color(color);
@@ -2534,7 +2785,95 @@ impl OpenReelApp {
                                         export_srt = true;
                                     }
                                 });
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.label(
+                                    RichText::new("LEGENDAS AUTOMÁTICAS (WHISPER LOCAL)")
+                                        .strong()
+                                        .size(10.0)
+                                        .color(COL_MUTED),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    for q in autocaption::Quality::ALL {
+                                        if choice_button(
+                                            ui,
+                                            q.label(),
+                                            self.auto_quality == q,
+                                        ) {
+                                            auto_quality_sel = Some(q);
+                                        }
+                                    }
+                                });
+                                let mut lang = self.auto_language;
+                                egui::ComboBox::from_id_salt("whisper_lang")
+                                    .selected_text(lang.label())
+                                    .show_ui(ui, |ui| {
+                                        for l in autocaption::Language::ALL {
+                                            ui.selectable_value(&mut lang, l, l.label());
+                                        }
+                                    });
+                                if lang != self.auto_language {
+                                    auto_language_sel = Some(lang);
+                                }
+                                if self.autocaption_busy {
+                                    let bar_w = ui.available_width();
+                                    let (bar_rect, _) =
+                                        ui.allocate_exact_size(vec2(bar_w, 7.0), Sense::hover());
+                                    let painter = ui.painter();
+                                    painter.rect_filled(bar_rect, 4.0, COL_PANEL_3);
+                                    let fill_w =
+                                        bar_rect.width() * self.autocaption_progress.clamp(0.0, 1.0);
+                                    painter.rect_filled(
+                                        Rect::from_min_size(
+                                            bar_rect.min,
+                                            vec2(fill_w, bar_rect.height()),
+                                        ),
+                                        4.0,
+                                        COL_ACCENT,
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {:.0}%",
+                                            self.autocaption_status,
+                                            self.autocaption_progress * 100.0
+                                        ))
+                                        .size(10.0)
+                                        .color(COL_MUTED),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Cancelar geração").size(10.5),
+                                            )
+                                            .min_size(vec2(ui.available_width(), 26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        auto_cancel = true;
+                                    }
+                                } else {
+                                    let btn = egui::Button::new(
+                                        RichText::new("✨ Gerar legendas automáticas")
+                                            .strong()
+                                            .color(Color32::WHITE)
+                                            .size(11.0),
+                                    )
+                                    .fill(COL_ACCENT)
+                                    .stroke(Stroke::NONE)
+                                    .min_size(vec2(ui.available_width(), 27.0));
+                                    if ui.add(btn).clicked() {
+                                        auto_start = true;
+                                    }
+                                    ui.label(
+                                        RichText::new(
+                                            "Processa o áudio da timeline localmente com whisper.cpp. O modelo é baixado na primeira vez; substitui as legendas atuais.",
+                                        )
+                                        .size(9.5)
+                                        .color(COL_MUTED),
+                                    );
+                                }
                                 ui.add_space(4.0);
+                                ui.separator();
                                 if caption_count == 0 {
                                     ui.label(
                                         RichText::new(
@@ -2618,6 +2957,21 @@ impl OpenReelApp {
             self.selected = Some(id);
             self.browser_tab = BrowserTab::Captions;
             self.seek(start);
+        }
+        if let Some(q) = auto_quality_sel {
+            self.auto_quality = q;
+        }
+        if let Some(l) = auto_language_sel {
+            self.auto_language = l;
+        }
+        if auto_cancel {
+            if let Some(flag) = &self.autocaption_cancel {
+                flag.store(true, Ordering::Relaxed);
+                self.autocaption_status = "Cancelando…".into();
+            }
+        }
+        if auto_start {
+            self.start_autocaption();
         }
     }
 
@@ -3046,6 +3400,11 @@ impl OpenReelApp {
             TrackId::Overlay => is_video || is_image,
             _ => false,
         };
+        let local_now = clamp(
+            self.current_time - original.start,
+            0.0,
+            original.duration.max(0.0),
+        );
 
         if is_visual {
             ui.separator();
@@ -3130,6 +3489,105 @@ impl OpenReelApp {
                 }
             });
 
+            ui.separator();
+            ui.label(
+                RichText::new("CHROMA KEY")
+                    .strong()
+                    .size(10.0)
+                    .color(COL_MUTED),
+            );
+            let chroma_on = updated.chroma_enabled();
+            if small_toggle(ui, "Remover fundo (chroma key)", chroma_on) {
+                if chroma_on {
+                    updated.chroma_key = None;
+                    updated.chroma_similarity = None;
+                    updated.chroma_blend = None;
+                } else {
+                    updated.chroma_key = Some("#00ff00".into());
+                    updated.chroma_similarity = Some(0.12);
+                    updated.chroma_blend = Some(0.08);
+                }
+                changed = true;
+            }
+            if updated.chroma_enabled() {
+                let current_chroma = updated
+                    .chroma_key
+                    .clone()
+                    .unwrap_or_else(|| "#00ff00".into());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Cor-chave").size(11.0).color(COL_MUTED));
+                    let mut rgb = parse_hex_color(&current_chroma).unwrap_or([0, 255, 0]);
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        updated.chroma_key = Some(to_hex_color(rgb));
+                        changed = true;
+                    }
+                    let mut sim = updated.chroma_similarity();
+                    if ui
+                        .add(egui::Slider::new(&mut sim, 0.01..=0.5).text("Semelhança"))
+                        .changed()
+                    {
+                        updated.chroma_similarity = Some(sim);
+                        changed = true;
+                    }
+                });
+                let mut blend = updated.chroma_blend();
+                if ui
+                    .add(egui::Slider::new(&mut blend, 0.0..=0.4).text("Suavidade"))
+                    .changed()
+                {
+                    updated.chroma_blend = Some(blend);
+                    changed = true;
+                }
+            }
+
+            ui.separator();
+            ui.label(
+                RichText::new("TRANSIÇÃO (ENTRADA/SAÍDA)")
+                    .strong()
+                    .size(10.0)
+                    .color(COL_MUTED),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (id, label) in crate::effects::TRANSITIONS {
+                    let active = updated.transition_kind() == id;
+                    if choice_button(ui, label, active) {
+                        updated.transition = if id == "none" {
+                            None
+                        } else {
+                            Some(id.to_string())
+                        };
+                        changed = true;
+                    }
+                }
+            });
+            if updated.transition_kind() != "none" {
+                let max_td = (updated.duration / 2.0).min(5.0).max(0.05);
+                let mut td = updated
+                    .transition_duration
+                    .unwrap_or(0.35)
+                    .clamp(0.05, max_td);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Duração").size(11.0).color(COL_MUTED));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut td)
+                                .speed(0.05)
+                                .range(0.05..=max_td)
+                                .suffix(" s"),
+                        )
+                        .changed()
+                    {
+                        updated.transition_duration = Some(td);
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new("aplicada na entrada e saída")
+                            .size(9.5)
+                            .color(COL_MUTED),
+                    );
+                });
+            }
+
             if original.track == TrackId::Overlay {
                 ui.separator();
                 ui.label(
@@ -3138,39 +3596,43 @@ impl OpenReelApp {
                         .size(10.0)
                         .color(COL_MUTED),
                 );
-                let mut scale_t = updated.transform_scale();
+                let has_kfs = !updated.keyframes.is_empty();
+                let (mut scale_t, mut pos_x, mut pos_y, mut rotation, mut opacity) = if has_kfs {
+                    updated.transform_at(local_now)
+                } else {
+                    (
+                        updated.transform_scale(),
+                        updated.transform_pos_x(),
+                        updated.transform_pos_y(),
+                        updated.transform_rotation(),
+                        updated.transform_opacity(),
+                    )
+                };
+                let mut transform_changed = false;
                 if ui
                     .add(egui::Slider::new(&mut scale_t, 0.1..=3.0).text("Escala"))
                     .changed()
                 {
-                    updated.scale = Some(scale_t);
-                    changed = true;
+                    transform_changed = true;
                 }
-                let mut pos_x = updated.transform_pos_x();
                 if ui
                     .add(egui::Slider::new(&mut pos_x, 0.0..=1.0).text("Posição X"))
                     .changed()
                 {
-                    updated.pos_x = Some(pos_x);
-                    changed = true;
+                    transform_changed = true;
                 }
-                let mut pos_y = updated.transform_pos_y();
                 if ui
                     .add(egui::Slider::new(&mut pos_y, 0.0..=1.0).text("Posição Y"))
                     .changed()
                 {
-                    updated.pos_y = Some(pos_y);
-                    changed = true;
+                    transform_changed = true;
                 }
-                let mut rotation = updated.transform_rotation();
                 if ui
                     .add(egui::Slider::new(&mut rotation, -180.0..=180.0).text("Rotação"))
                     .changed()
                 {
-                    updated.rotation = Some(rotation);
-                    changed = true;
+                    transform_changed = true;
                 }
-                let mut opacity = updated.transform_opacity();
                 if ui
                     .add(
                         egui::Slider::new(&mut opacity, 0.0..=1.0)
@@ -3179,8 +3641,109 @@ impl OpenReelApp {
                     )
                     .changed()
                 {
-                    updated.opacity = Some(opacity);
+                    transform_changed = true;
+                }
+                if transform_changed {
                     changed = true;
+                    if has_kfs {
+                        let kf = crate::model::Keyframe {
+                            t: round2(local_now),
+                            scale: scale_t,
+                            pos_x,
+                            pos_y,
+                            rotation,
+                            opacity,
+                        };
+                        if let Some(existing) = updated
+                            .keyframes
+                            .iter_mut()
+                            .find(|k| (k.t - local_now).abs() < 0.06)
+                        {
+                            *existing = kf;
+                        } else {
+                            updated.keyframes.push(kf);
+                        }
+                        updated.keyframes.sort_by(|a, b| {
+                            a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                    } else {
+                        updated.scale = Some(scale_t);
+                        updated.pos_x = Some(pos_x);
+                        updated.pos_y = Some(pos_y);
+                        updated.rotation = Some(rotation);
+                        updated.opacity = Some(opacity);
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("＋ Keyframe no playhead").size(10.5))
+                                .min_size(vec2(ui.available_width() * 0.56, 24.0)),
+                        )
+                        .on_hover_text("Grava a transformação atual no tempo do playhead")
+                        .clicked()
+                    {
+                        let kf = crate::model::Keyframe {
+                            t: round2(local_now),
+                            scale: scale_t,
+                            pos_x,
+                            pos_y,
+                            rotation,
+                            opacity,
+                        };
+                        if let Some(existing) = updated
+                            .keyframes
+                            .iter_mut()
+                            .find(|k| (k.t - local_now).abs() < 0.06)
+                        {
+                            *existing = kf;
+                        } else {
+                            updated.keyframes.push(kf);
+                        }
+                        updated.keyframes.sort_by(|a, b| {
+                            a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        changed = true;
+                    }
+                    if !updated.keyframes.is_empty()
+                        && ui
+                            .add(
+                                egui::Button::new(RichText::new("Limpar keyframes").size(10.0))
+                                    .min_size(vec2(ui.available_width(), 24.0)),
+                            )
+                            .clicked()
+                    {
+                        updated.keyframes.clear();
+                        changed = true;
+                    }
+                });
+                if !updated.keyframes.is_empty() {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} keyframe(s) — ajuste os sliders em tempos diferentes para animar",
+                            updated.keyframes.len()
+                        ))
+                        .size(9.5)
+                        .color(COL_MUTED),
+                    );
+                    let kfs = updated.keyframes.clone();
+                    ui.horizontal_wrapped(|ui| {
+                        for kf in kfs {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!("{:.2}s ✕", kf.t)).size(9.5),
+                                    )
+                                    .small(),
+                                )
+                                .on_hover_text("Remover keyframe")
+                                .clicked()
+                            {
+                                updated.keyframes.retain(|k| (k.t - kf.t).abs() > 0.001);
+                                changed = true;
+                            }
+                        }
+                    });
                 }
                 if ui
                     .add(
@@ -3194,6 +3757,7 @@ impl OpenReelApp {
                     updated.pos_y = None;
                     updated.rotation = None;
                     updated.opacity = None;
+                    updated.keyframes.clear();
                     changed = true;
                 }
             }
@@ -3258,6 +3822,27 @@ impl OpenReelApp {
                 updated.volume = Some(volume);
                 changed = true;
             }
+            ui.label(
+                RichText::new("Efeito de voz / áudio")
+                    .size(11.0)
+                    .color(COL_MUTED),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let current = updated
+                    .audio_preset
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string());
+                for (id, label, _) in crate::effects::AUDIO_PRESETS {
+                    if choice_button(ui, label, current == id) {
+                        updated.audio_preset = if id == "none" {
+                            None
+                        } else {
+                            Some(id.to_string())
+                        };
+                        changed = true;
+                    }
+                }
+            });
             let max_fade = (updated.duration / 2.0).min(10.0).max(0.01);
             let mut fade_in = updated.fade_in.unwrap_or(0.0);
             ui.horizontal(|ui| {
@@ -5421,6 +6006,7 @@ impl eframe::App for OpenReelApp {
         }
 
         self.poll_update(ctx);
+        self.poll_autocaption(ctx);
 
         self.ensure_thumbnails(ctx);
         self.ui_top(ctx);

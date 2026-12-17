@@ -138,6 +138,36 @@ pub struct Clip {
     pub video_fade_in: Option<f64>,
     #[serde(default)]
     pub video_fade_out: Option<f64>,
+    /// Optional audio/voice filter preset id (see `effects::AUDIO_PRESETS`).
+    #[serde(default)]
+    pub audio_preset: Option<String>,
+    /// Chroma key removal color (#RRGGBB) for visual clips.
+    #[serde(default)]
+    pub chroma_key: Option<String>,
+    /// Chroma similarity 0.01..=1 (default 0.1) and blend 0..=1 (default 0.1).
+    #[serde(default)]
+    pub chroma_similarity: Option<f64>,
+    #[serde(default)]
+    pub chroma_blend: Option<f64>,
+    /// Creative transition used on clip entry/exit.
+    #[serde(default)]
+    pub transition: Option<String>,
+    #[serde(default)]
+    pub transition_duration: Option<f64>,
+    /// Keyframes for overlay transforms (local time in seconds, 0..duration).
+    #[serde(default)]
+    pub keyframes: Vec<Keyframe>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Keyframe {
+    /// Seconds from clip start (0..clip.duration).
+    pub t: f64,
+    pub scale: f64,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub rotation: f64,
+    pub opacity: f64,
 }
 
 impl Default for Clip {
@@ -172,6 +202,13 @@ impl Default for Clip {
             temperature: None,
             video_fade_in: None,
             video_fade_out: None,
+            audio_preset: None,
+            chroma_key: None,
+            chroma_similarity: None,
+            chroma_blend: None,
+            transition: None,
+            transition_duration: None,
+            keyframes: Vec::new(),
         }
     }
 }
@@ -220,6 +257,82 @@ impl Clip {
             self.contrast.unwrap_or(1.0).clamp(0.0, 2.0),
             self.saturation.unwrap_or(1.0).clamp(0.0, 2.0),
             self.temperature.unwrap_or(0.0).clamp(-1.0, 1.0),
+        )
+    }
+
+    pub fn chroma_enabled(&self) -> bool {
+        self.chroma_key
+            .as_deref()
+            .map(|c| !c.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn chroma_similarity(&self) -> f64 {
+        self.chroma_similarity.unwrap_or(0.1).clamp(0.01, 1.0)
+    }
+
+    pub fn chroma_blend(&self) -> f64 {
+        self.chroma_blend.unwrap_or(0.1).clamp(0.0, 1.0)
+    }
+
+    pub fn transition_kind(&self) -> &str {
+        self.transition.as_deref().unwrap_or("none")
+    }
+
+    pub fn transition_duration(&self) -> f64 {
+        self.transition_duration
+            .unwrap_or(0.35)
+            .clamp(0.05, self.duration.max(0.1) / 2.0)
+    }
+
+    /// Interpolated transform at a local clip time (seconds from clip start).
+    pub fn transform_at(&self, local_time: f64) -> (f64, f64, f64, f64, f64) {
+        if self.keyframes.is_empty() {
+            return (
+                self.transform_scale(),
+                self.transform_pos_x(),
+                self.transform_pos_y(),
+                self.transform_rotation(),
+                self.transform_opacity(),
+            );
+        }
+        let mut kfs = self.keyframes.clone();
+        kfs.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+        if local_time <= kfs[0].t {
+            let k = &kfs[0];
+            return (k.scale, k.pos_x, k.pos_y, k.rotation, k.opacity);
+        }
+        let last = kfs.last().unwrap();
+        if local_time >= last.t {
+            return (
+                last.scale,
+                last.pos_x,
+                last.pos_y,
+                last.rotation,
+                last.opacity,
+            );
+        }
+        for pair in kfs.windows(2) {
+            let a = &pair[0];
+            let b = &pair[1];
+            if local_time >= a.t && local_time <= b.t {
+                let span = (b.t - a.t).max(1e-6);
+                let f = ((local_time - a.t) / span).clamp(0.0, 1.0);
+                return (
+                    a.scale + (b.scale - a.scale) * f,
+                    a.pos_x + (b.pos_x - a.pos_x) * f,
+                    a.pos_y + (b.pos_y - a.pos_y) * f,
+                    a.rotation + (b.rotation - a.rotation) * f,
+                    a.opacity + (b.opacity - a.opacity) * f,
+                );
+            }
+        }
+        (
+            last.scale,
+            last.pos_x,
+            last.pos_y,
+            last.rotation,
+            last.opacity,
         )
     }
 }

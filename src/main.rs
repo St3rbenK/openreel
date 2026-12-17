@@ -1,5 +1,6 @@
 mod app;
 mod app_paths;
+mod autocaption;
 mod captions;
 mod effects;
 mod export;

@@ -2,6 +2,26 @@
 //! preview matches the rendered MP4 (color adjustments, fades, fit).
 use crate::model::Clip;
 
+pub fn atempo_chain(speed: f64) -> String {
+    if (speed - 1.0).abs() < 1e-4 {
+        return String::new();
+    }
+    let mut s = speed.clamp(0.1, 10.0);
+    let mut parts: Vec<String> = Vec::new();
+    while s < 0.5 - 1e-9 {
+        parts.push("atempo=0.5".into());
+        s /= 0.5;
+    }
+    while s > 2.0 + 1e-9 {
+        parts.push("atempo=2".into());
+        s /= 2.0;
+    }
+    if (s - 1.0).abs() > 1e-4 {
+        parts.push(format!("atempo={s}"));
+    }
+    parts.join(",")
+}
+
 pub fn color_filters(clip: &Clip) -> Vec<String> {
     let (brightness, contrast, saturation, temperature) = clip.color_params();
     let mut filters = Vec::new();
@@ -56,4 +76,245 @@ pub fn fade_factor(clip: &Clip, local_time: f64) -> f64 {
         }
     }
     factor.max(0.0)
+}
+
+/// Available creative transitions (applied on clip entry and exit).
+pub const TRANSITIONS: [(&str, &str); 9] = [
+    ("none", "Nenhuma"),
+    ("fade", "Fade preto"),
+    ("fade_white", "Fade branco"),
+    ("slide_left", "Deslizar ←"),
+    ("slide_right", "Deslizar →"),
+    ("slide_up", "Deslizar ↑"),
+    ("slide_down", "Deslizar ↓"),
+    ("zoom_in", "Zoom in"),
+    ("zoom_out", "Zoom out"),
+];
+
+/// Audio/voice presets built from FFmpeg filters.
+pub const AUDIO_PRESETS: [(&str, &str, &str); 7] = [
+    ("none", "Original", ""),
+    (
+        "vocal",
+        "Voz nítida",
+        "highpass=f=90,acompressor=threshold=0.08:ratio=3:attack=5:release=120,equalizer=f=2800:t=q:w=1.2:g=3",
+    ),
+    ("bass", "Grave", "bass=g=6:f=110"),
+    ("treble", "Agudo", "treble=g=5:f=6000"),
+    (
+        "radio",
+        "Rádio",
+        "highpass=f=350,lowpass=f=3200,acompressor=threshold=0.06:ratio=4:attack=3:release=80",
+    ),
+    ("echo", "Eco", "aecho=0.8:0.9:60:0.25"),
+    ("denoise", "Reduzir ruído", "afftdn=nr=12:nf=-30"),
+];
+
+pub fn audio_fx_filters(clip: &Clip) -> Vec<String> {
+    if clip.track != crate::model::TrackId::Audio
+        && clip.track != crate::model::TrackId::Video
+        && clip.track != crate::model::TrackId::Overlay
+    {
+        return Vec::new();
+    }
+    let Some(id) = clip.audio_preset.as_deref() else {
+        return Vec::new();
+    };
+    AUDIO_PRESETS
+        .iter()
+        .find(|(pid, _, _)| *pid == id && !id.is_empty())
+        .map(|(_, _, filters)| {
+            filters
+                .split(',')
+                .filter(|f| !f.trim().is_empty())
+                .map(|f| f.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn chroma_filter(clip: &Clip) -> Option<String> {
+    if !clip.chroma_enabled() {
+        return None;
+    }
+    let raw = clip.chroma_key.as_deref().unwrap_or("#00ff00").trim();
+    let hex = raw.trim_start_matches('#');
+    if hex.len() != 6 {
+        return None;
+    }
+    Some(format!(
+        "colorkey=0x{}:{:.3}:{:.3}",
+        hex,
+        clip.chroma_similarity(),
+        clip.chroma_blend()
+    ))
+}
+
+/// Preview transition: returns (dx, dy as fractions of stage, scale multiplier, alpha).
+pub fn transition_transform(clip: &Clip, local_time: f64) -> (f64, f64, f64, f64) {
+    let kind = clip.transition_kind();
+    if kind == "none" || kind.is_empty() {
+        return (0.0, 0.0, 1.0, 1.0);
+    }
+    let d = clip.transition_duration().max(0.001);
+    let dur = clip.duration.max(0.01);
+    let entry = (local_time / d).clamp(0.0, 1.0);
+    let exit = ((dur - local_time) / d).clamp(0.0, 1.0);
+    match kind {
+        "fade" | "fade_white" => (0.0, 0.0, 1.0, entry.min(exit)),
+        "slide_left" => {
+            let dx = if local_time < d {
+                1.0 - entry
+            } else if local_time > dur - d {
+                -(1.0 - exit)
+            } else {
+                0.0
+            };
+            (dx, 0.0, 1.0, 1.0)
+        }
+        "slide_right" => {
+            let dx = if local_time < d {
+                -1.0 + entry
+            } else if local_time > dur - d {
+                1.0 - exit
+            } else {
+                0.0
+            };
+            (dx, 0.0, 1.0, 1.0)
+        }
+        "slide_up" => {
+            let dy = if local_time < d {
+                1.0 - entry
+            } else if local_time > dur - d {
+                -(1.0 - exit)
+            } else {
+                0.0
+            };
+            (0.0, dy, 1.0, 1.0)
+        }
+        "slide_down" => {
+            let dy = if local_time < d {
+                -1.0 + entry
+            } else if local_time > dur - d {
+                1.0 - exit
+            } else {
+                0.0
+            };
+            (0.0, dy, 1.0, 1.0)
+        }
+        "zoom_in" => {
+            let scale = if local_time < d {
+                0.65 + 0.35 * entry
+            } else if local_time > dur - d {
+                1.0 + 0.35 * (1.0 - exit)
+            } else {
+                1.0
+            };
+            (0.0, 0.0, scale, 1.0)
+        }
+        "zoom_out" => {
+            let scale = if local_time < d {
+                1.35 - 0.35 * entry
+            } else if local_time > dur - d {
+                0.65 + 0.35 * exit
+            } else {
+                1.0
+            };
+            (0.0, 0.0, scale, 1.0)
+        }
+        _ => (0.0, 0.0, 1.0, 1.0),
+    }
+}
+
+/// FFmpeg expression for transition effects using a time variable (`t` for
+/// scale/overlay/rotate, `T` for geq). Returns (dx, dy, scale_mul, alpha).
+pub fn transition_exprs(
+    clip: &Clip,
+    var: &str,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    let kind = clip.transition_kind();
+    if kind == "none" || kind.is_empty() {
+        return (None, None, None, None);
+    }
+    let d = clip.transition_duration().max(0.001);
+    let dur = clip.duration.max(0.01);
+    let entry = format!("min(1,{var}/{d:.4})");
+    let exit = format!("min(1,({dur:.4}-{var})/{d:.4})");
+    match kind {
+        "fade" | "fade_white" => {
+            let alpha = format!("max(0,min({entry},{exit}))");
+            (None, None, None, Some(alpha))
+        }
+        "slide_left" => {
+            let dx = format!(
+                "if(lt({var},{d:.4}),1-{var}/{d:.4},if(gt({var},{dur:.4}-{d:.4}),-1+({dur:.4}-{var})/{d:.4},0))"
+            );
+            (Some(dx), None, None, None)
+        }
+        "slide_right" => {
+            let dx = format!(
+                "if(lt({var},{d:.4}),-1+{var}/{d:.4},if(gt({var},{dur:.4}-{d:.4}),1-({dur:.4}-{var})/{d:.4},0))"
+            );
+            (Some(dx), None, None, None)
+        }
+        "slide_up" => {
+            let dy = format!(
+                "if(lt({var},{d:.4}),1-{var}/{d:.4},if(gt({var},{dur:.4}-{d:.4}),-1+({dur:.4}-{var})/{d:.4},0))"
+            );
+            (None, Some(dy), None, None)
+        }
+        "slide_down" => {
+            let dy = format!(
+                "if(lt({var},{d:.4}),-1+{var}/{d:.4},if(gt({var},{dur:.4}-{d:.4}),1-({dur:.4}-{var})/{d:.4},0))"
+            );
+            (None, Some(dy), None, None)
+        }
+        "zoom_in" => {
+            let scale = format!(
+                "if(lt({var},{d:.4}),0.65+0.35*min(1,{var}/{d:.4}),if(gt({var},{dur:.4}-{d:.4}),1+0.35*(1-min(1,({dur:.4}-{var})/{d:.4})),1))"
+            );
+            (None, None, Some(scale), None)
+        }
+        "zoom_out" => {
+            let scale = format!(
+                "if(lt({var},{d:.4}),1.35-0.35*min(1,{var}/{d:.4}),if(gt({var},{dur:.4}-{d:.4}),0.65+0.35*min(1,({dur:.4}-{var})/{d:.4}),1))"
+            );
+            (None, None, Some(scale), None)
+        }
+        _ => (None, None, None, None),
+    }
+}
+
+/// Piecewise-linear FFmpeg expression over keyframes, or `None` when empty.
+pub fn keyframe_expr(
+    keyframes: &[crate::model::Keyframe],
+    get: impl Fn(&crate::model::Keyframe) -> f64,
+    var: &str,
+) -> Option<String> {
+    if keyframes.is_empty() {
+        return None;
+    }
+    let mut kfs = keyframes.to_vec();
+    kfs.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+    if kfs.len() == 1 {
+        return Some(format!("{:.6}", get(&kfs[0])));
+    }
+    let n = kfs.len();
+    let mut expr = format!("{:.6}", get(&kfs[n - 1]));
+    for i in (0..n - 1).rev() {
+        let a = &kfs[i];
+        let b = &kfs[i + 1];
+        let va = get(a);
+        let vb = get(b);
+        let span = (b.t - a.t).max(1e-4);
+        let lerp = format!("({va:.6}+({vb:.6}-{va:.6})*(({var}-{:.4})/{span:.4}))", a.t);
+        expr = format!("if(lt({var},{:.4}),{lerp},{expr})", b.t);
+    }
+    let v0 = get(&kfs[0]);
+    Some(format!("if(lt({var},{:.4}),{v0:.6},{expr})", kfs[0].t))
 }

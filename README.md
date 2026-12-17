@@ -34,8 +34,8 @@ O app também verifica automaticamente o **GitHub Releases** ao abrir: quando h�
 - **Barra superior** com projeto, Novo/Abrir/Recentes/Salvar, indicador de alterações não salvas, chip de versão/atualização e Exportar.
 - **Painel esquerdo com abas** no estilo CapCut/OpenCut:
   - **Mídia** — importe arrastando arquivos para a janela ou pelo botão; adicione na trilha principal, overlay ou áudio em um clique.
-  - **Texto** — presets *Texto*, *Título* e *Etiqueta* (como no OpenCut), adicionados no playhead.
-  - **Legendas** — criar legenda, **importar/exportar SRT**, lista clicável com timestamps.
+  - **Texto** — presets *Texto*, *Título*, *Etiqueta*, *Destaque* e *Neon*, adicionados no playhead.
+  - **Legendas** — criar legenda, **importar/exportar SRT**, lista clicável com timestamps e **legendas automáticas com Whisper local** (escolha do modelo Rápido/Melhor/Máximo, seleção de idioma, download do modelo com progresso, transcrição cancelável e checagem SHA-256; o modelo é baixado uma vez para a pasta de configuração do app e o áudio da timeline é extraído via FFmpeg com volume, fades, velocidade e efeitos).
 - **Preview em tempo real** com vídeo, overlays com transparência, textos e legendas estilizados.
   - **Arraste textos e legendas diretamente no preview** para posicionar.
   - Seleção do texto ativo com contorno; clique no preview dá play/pause.
@@ -50,7 +50,10 @@ O app também verifica automaticamente o **GitHub Releases** ao abrir: quando h�
   - Vídeo/áudio: tempo, **velocidade** (0.25×–4× com presets, mantendo o tom do áudio), volume 0–200%, **fade in/out de áudio**, **fade de vídeo** (transição por fade para preto).
   - **Cor e filtros** para vídeo/overlay: presets *Original*, *P&B*, *Vívido*, *Quente*, *Frio*, *Cinema* + sliders de brilho, contraste, saturação e temperatura — os mesmos filtros FFmpeg (`eq`/`colorbalance`) são aplicados no preview e na exportação.
   - **Enquadramento**: *Caber* (contain) ou *Preencher* (cover/crop).
-  - **Transformar overlay**: escala, posição X/Y, rotação e opacidade — refletidos no preview e no MP4.
+  - **Chroma key**: remoção de fundo por cor (verde/azul/custom) com sliders de semelhança e suavidade, aplicada no preview (`colorkey`) e na exportação.
+  - **Transições criativas** de entrada/saída por clipe: fade preto, fade branco, deslizar ←/→/↑/↓, zoom in e zoom out, com duração ajustável — preview e exportação usam as mesmas expressões FFmpeg.
+  - **Transformar overlay + keyframes**: escala, posição X/Y, rotação e opacidade; com keyframes animáveis pelo playhead (botão *＋ Keyframe no playhead*, ajuste dos sliders em tempos diferentes, lista de keyframes removíveis). As expressões `overlay`/`scale`/`rotate`/`geq` do FFmpeg reproduzem a animação no MP4.
+  - **Efeitos de voz/áudio** por clipe: *Voz nítida*, *Grave*, *Agudo*, *Rádio*, *Eco* e *Reduzir ruído* (`highpass`/`acompressor`/`equalizer`/`aecho`/`afftdn`), aplicados no preview via `ffplay -af` e na exportação.
   - Textos/legendas: conteúdo, tamanho, **negrito**, **fundo**, paleta de 8 cores + seletor, posição (Topo/Meio/Base para legendas; X/Y para textos livres).
   - Projeto: formatos 16:9 1080p/720p, 9:16 vertical, 1:1 quadrado, resolução customizada e FPS.
 - **Reprodução**: play/pause (`Espaço`), loop (`↻ Repetir`), `J/K/L`, avanço quadro a quadro (`,`/`.`), áudio de múltiplos clipes misturado via `ffplay`, playhead com auto-scroll.
@@ -80,7 +83,7 @@ cargo run --release
 cargo test
 ```
 
-Os testes cobrem parser/gerador SRT, posições de legenda, estimativa de exportação, `atempo`, exportação completa (MP4 com velocidade + overlay transformado + ajustes de cor + legenda + texto, MP3 e GIF) validada via `ffprobe`, probe/extração de quadros/waveform, round-trip de arquivo de projeto e comparação de versões/asset de atualização. Testes que dependem de FFmpeg são pulados automaticamente se ele não estiver instalado.
+Os testes cobrem parser/gerador SRT, posições de legenda, estimativa de exportação, `atempo`, exportação completa (MP4 com velocidade + overlay com keyframes/transição/chroma key + ajustes de cor + efeito de voz + legenda + texto, MP3 e GIF) validada via `ffprobe`, probe/extração de quadros/waveform, round-trip de arquivo de projeto e comparação de versões/asset de atualização. Há também testes ignorados sob demanda para transcrição real com Whisper (`OPENREEL_SPEECH_FIXTURE=... cargo test -- --ignored`) e consulta ao vivo do GitHub Releases. Testes que dependem de FFmpeg são pulados automaticamente se ele não estiver instalado.
 
 ### Empacotamento
 
@@ -114,11 +117,12 @@ src/
   main.rs          Ponto de entrada eframe/egui + ícone da janela
   app.rs           Interface, timeline, preview, playhead, atalhos, modais, updater UI
   model.rs         Project, Clip, MediaAsset, trilhas, helpers de tempo
-  effects.rs       Filtros de cor e fades compartilhados entre preview e export
+  effects.rs       Filtros de cor, fades, transições, chroma key, keyframes e efeitos de áudio
   media.rs         ffprobe, miniaturas, waveform, preview em streaming via FFmpeg
   export.rs        ExportOptions, MP4/MP3/GIF, hardware accel, progresso e cancelamento
   text_render.rs   Rasterização de textos/legendas em PNG transparente (ab_glyph)
   captions.rs      SRT parse/write, posições e paleta de cores
+  autocaption.rs   Legendas automáticas locais com whisper.cpp (download + SHA-256 + transcrição)
   project_io.rs    Salvar/abrir .openreel.json com escrita atômica e relink
   app_paths.rs     Pasta de configuração, autosave e projetos recentes
   update.rs        Checagem de releases no GitHub, comparação de versão e download
@@ -138,11 +142,12 @@ Código original deste repositório: Rust puro com UI `egui`, pipeline de previe
 
 ## Limitações conhecidas / próximos passos
 
-- Legendas automáticas (Whisper) ainda não incluídas; há importação/exportação SRT e edição manual.
-- Transições implementadas são fades de entrada/saída; transições criativas entre clipes (wipe/zoom/glitch/xfade), keyframes, máscaras/chroma key e templates de efeitos ainda não.
-- Preview de áudio usa múltiplos processos `ffplay` e não aplica fades/velocidade/efeitos de voz com precisão (a exportação aplica).
+- As transições criativas são aplicadas na entrada/saída de cada clipe; transições cruzadas entre dois clipes adjacentes via `xfade` (com sobreposição) e transições de glitch/templates ainda não.
+- Máscaras de forma (círculo/retângulo/polígono) e remoção de fundo por IA ainda não; há chroma key por cor.
+- Keyframes cobrem transformação/opacidade de overlays; keyframes de texto, filtros de cor, volume e efeitos ainda não têm UI dedicada.
 - Uma trilha por tipo (Vídeo, Overlay, Texto, Legendas, Áudio); múltiplas lanes de overlay/áudio e ducking automático ainda não.
-- Sem biblioteca de músicas/figurinhas, compressão/pacotes de assets em nuvem ou recursos de IA generativa.
-- Sem integração com armazenamento em nuvem/colaboração; projetos ficam locais no computador.
+- Sem biblioteca de músicas/figurinhas, armazenamento em nuvem/colaboração ou recursos de IA generativa (geração de imagens/vídeos/avatares).
+- A transcrição automática requer download do modelo Whisper na primeira utilização (Rápido 81 MB, Melhor 264 MB, Máximo 539 MB) e roda em CPU local; a velocidade depende do hardware.
+- No Linux, o app usa `xdg-desktop-portal` para diálogos; o pacote `.deb` foi gerado com compressão zstd (suportada em Debian/Ubuntu modernos).
 
 OpenReel é um projeto independente e não é afiliado ao CapCut/ByteDance nem ao OpenCut.

@@ -1,4 +1,7 @@
-use crate::effects::{color_filters, video_fade_filters};
+use crate::effects::{
+    atempo_chain, audio_fx_filters, chroma_filter, color_filters, keyframe_expr, transition_exprs,
+    video_fade_filters,
+};
 use crate::media::find_binary;
 use crate::model::{uid, MediaKind, Project, TrackId};
 use crate::text_render::render_text_png;
@@ -214,26 +217,6 @@ fn fps_fmt(v: f64) -> String {
     }
 }
 
-fn atempo_chain(speed: f64) -> String {
-    if (speed - 1.0).abs() < 1e-4 {
-        return String::new();
-    }
-    let mut s = speed.clamp(0.1, 10.0);
-    let mut parts: Vec<String> = Vec::new();
-    while s < 0.5 - 1e-9 {
-        parts.push("atempo=0.5".into());
-        s /= 0.5;
-    }
-    while s > 2.0 + 1e-9 {
-        parts.push("atempo=2".into());
-        s /= 2.0;
-    }
-    if (s - 1.0).abs() > 1e-4 {
-        parts.push(format!("atempo={s}"));
-    }
-    parts.join(",")
-}
-
 /// Render the project to an MP4 file using FFmpeg filter_complex.
 /// `on_progress` receives a fraction in 0..=1 as FFmpeg writes frames.
 pub fn export_project(
@@ -435,6 +418,10 @@ pub fn export_project(
                 "scale={width}:{height}:force_original_aspect_ratio=decrease,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0"
             ));
         }
+        if let Some(chroma) = chroma_filter(clip) {
+            chain.push(',');
+            chain.push_str(&chroma);
+        }
         let color = color_filters(clip).join(",");
         if !color.is_empty() {
             chain.push(',');
@@ -450,37 +437,130 @@ pub fn export_project(
             chain.push(',');
             chain.push_str(&fades);
         }
-        if is_overlay {
-            let scale_t = clip.transform_scale();
-            if (scale_t - 1.0).abs() > 1e-4 {
-                chain.push_str(&format!(",scale=iw*{scale_t:.4}:ih*{scale_t:.4}"));
+        let kind = clip.transition_kind();
+        if !is_overlay && (kind == "fade" || kind == "fade_white") {
+            let d = clip.transition_duration();
+            let color = if kind == "fade_white" {
+                "white"
+            } else {
+                "black"
+            };
+            chain.push_str(&format!(
+                ",fade=t=in:st=0:d={d:.3}:color={color},fade=t=out:st={:.3}:d={d:.3}:color={color}",
+                (dur - d).max(0.0)
+            ));
+        }
+        let (trans_dx, trans_dy, trans_scale, _trans_alpha) = transition_exprs(clip, "t");
+        let trans_alpha_geq = transition_exprs(clip, "T").3;
+
+        let base_scale = if is_overlay {
+            clip.transform_scale()
+        } else {
+            1.0
+        };
+        let kf_scale = if is_overlay {
+            keyframe_expr(&clip.keyframes, |k| k.scale, "t")
+        } else {
+            None
+        };
+        let scale_base_expr = kf_scale
+            .clone()
+            .unwrap_or_else(|| format!("{base_scale:.6}"));
+        let scale_expr = if let Some(ts) = &trans_scale {
+            format!("({scale_base_expr})*({ts})")
+        } else {
+            scale_base_expr
+        };
+        let dynamic_scale = kf_scale.is_some() || trans_scale.is_some();
+        if dynamic_scale {
+            chain.push_str(&format!(
+                ",scale=w='max(2,iw*({scale_expr}))':h='max(2,ih*({scale_expr}))':eval=frame"
+            ));
+        } else if (base_scale - 1.0).abs() > 1e-4 {
+            chain.push_str(&format!(",scale=iw*{base_scale:.4}:ih*{base_scale:.4}"));
+        }
+
+        let rotation = if is_overlay {
+            clip.transform_rotation()
+        } else {
+            0.0
+        };
+        let kf_rot = if is_overlay {
+            keyframe_expr(&clip.keyframes, |k| k.rotation.to_radians(), "t")
+        } else {
+            None
+        };
+        if let Some(rot_expr) = kf_rot {
+            chain.push_str(&format!(",rotate='{rot_expr}':c=none"));
+        } else if rotation.abs() > 0.01 {
+            let rad = rotation.to_radians();
+            chain.push_str(&format!(",rotate={rad:.5}:c=none"));
+        }
+
+        let kf_opacity = if is_overlay {
+            keyframe_expr(&clip.keyframes, |k| k.opacity, "T")
+        } else {
+            None
+        };
+        let static_opacity = if is_overlay {
+            clip.transform_opacity()
+        } else {
+            1.0
+        };
+        let overlay_transition_alpha = if is_overlay { trans_alpha_geq } else { None };
+        let needs_geq = kf_opacity.is_some()
+            || overlay_transition_alpha.is_some()
+            || (is_overlay && static_opacity < 0.999);
+        if needs_geq {
+            let mut alpha = kf_opacity.unwrap_or_else(|| format!("{static_opacity:.6}"));
+            if let Some(ta) = &overlay_transition_alpha {
+                alpha = format!("({alpha})*({ta})");
             }
-            let rotation = clip.transform_rotation();
-            if rotation.abs() > 0.01 {
-                let rad = rotation.to_radians();
-                chain.push_str(&format!(",rotate={rad:.5}:c=none"));
-            }
-            let opacity = clip.transform_opacity();
-            if opacity < 0.999 {
-                chain.push_str(&format!(",colorchannelmixer=aa={opacity:.4}"));
-            }
+            chain.push_str(&format!(
+                ",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"
+            ));
         }
         chain.push_str(&format!(
             ",tpad=start_duration={start:.3}:start_mode=add:color=black@0,setpts=PTS-STARTPTS[{vlabel}]"
         ));
         filters.push(chain);
+
         let next_base = format!("base{}", stage_count + 1);
-        if is_overlay {
-            let px = clip.transform_pos_x();
-            let py = clip.transform_pos_y();
-            filters.push(format!(
-                "[{base_label}][{vlabel}]overlay=x=(main_w-overlay_w)*{px:.4}:y=(main_h-overlay_h)*{py:.4}:eof_action=pass[{next_base}]"
-            ));
+        let kf_px = if is_overlay {
+            keyframe_expr(&clip.keyframes, |k| k.pos_x, "t")
         } else {
-            filters.push(format!(
-                "[{base_label}][{vlabel}]overlay=0:0:eof_action=pass[{next_base}]"
-            ));
+            None
+        };
+        let kf_py = if is_overlay {
+            keyframe_expr(&clip.keyframes, |k| k.pos_y, "t")
+        } else {
+            None
+        };
+        let px_expr = kf_px.unwrap_or_else(|| {
+            if is_overlay {
+                format!("{:.6}", clip.transform_pos_x())
+            } else {
+                "0.5".into()
+            }
+        });
+        let py_expr = kf_py.unwrap_or_else(|| {
+            if is_overlay {
+                format!("{:.6}", clip.transform_pos_y())
+            } else {
+                "0.5".into()
+            }
+        });
+        let mut x_expr = format!("(main_w-overlay_w)*({px_expr})");
+        if let Some(dx) = &trans_dx {
+            x_expr = format!("{x_expr}+({dx})*main_w");
         }
+        let mut y_expr = format!("(main_h-overlay_h)*({py_expr})");
+        if let Some(dy) = &trans_dy {
+            y_expr = format!("{y_expr}+({dy})*main_h");
+        }
+        filters.push(format!(
+            "[{base_label}][{vlabel}]overlay=x='{x_expr}':y='{y_expr}':eof_action=pass[{next_base}]"
+        ));
         base_label = next_base;
         stage_count += 1;
     }
@@ -534,6 +614,10 @@ pub fn export_project(
         if !tempo.is_empty() {
             chain.push(',');
             chain.push_str(&tempo);
+        }
+        for fx in audio_fx_filters(clip) {
+            chain.push(',');
+            chain.push_str(&fx);
         }
         let fade_in = clip
             .fade_in
@@ -771,6 +855,10 @@ fn export_mp3(
             chain.push(',');
             chain.push_str(&tempo);
         }
+        for fx in audio_fx_filters(clip) {
+            chain.push(',');
+            chain.push_str(&fx);
+        }
         let delay_ms = (clip.start.max(0.0) * 1000.0).round() as u64;
         chain.push_str(&format!(
             ",adelay=delays={delay_ms}:all=1,volume={vol:.4}[{label}]"
@@ -1007,6 +1095,9 @@ mod tests {
                     temperature: Some(0.2),
                     video_fade_in: Some(0.15),
                     video_fade_out: Some(0.15),
+                    audio_preset: Some("vocal".into()),
+                    transition: Some("zoom_in".into()),
+                    transition_duration: Some(0.25),
                     ..Default::default()
                 },
                 crate::model::Clip {
@@ -1033,6 +1124,29 @@ mod tests {
                     pos_y: Some(0.35),
                     rotation: Some(12.0),
                     opacity: Some(0.8),
+                    chroma_key: Some("#0000ff".into()),
+                    chroma_similarity: Some(0.1),
+                    chroma_blend: Some(0.05),
+                    transition: Some("slide_left".into()),
+                    transition_duration: Some(0.2),
+                    keyframes: vec![
+                        crate::model::Keyframe {
+                            t: 0.0,
+                            scale: 0.5,
+                            pos_x: 0.25,
+                            pos_y: 0.35,
+                            rotation: 12.0,
+                            opacity: 0.8,
+                        },
+                        crate::model::Keyframe {
+                            t: 0.5,
+                            scale: 0.8,
+                            pos_x: 0.6,
+                            pos_y: 0.6,
+                            rotation: 0.0,
+                            opacity: 1.0,
+                        },
+                    ],
                     ..Default::default()
                 },
                 crate::model::Clip {

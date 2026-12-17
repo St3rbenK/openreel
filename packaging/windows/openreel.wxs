@@ -4,7 +4,7 @@
     Id="*"
     Name="OpenReel"
     Language="1033"
-    Version="0.2.0"
+    Version="0.3.0"
     Manufacturer="OpenReel contributors"
     UpgradeCode="8f4d1b0e-6f4c-4d8e-9a41-7c2f7d9e2a10">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
