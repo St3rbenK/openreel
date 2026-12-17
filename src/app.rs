@@ -25,18 +25,19 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-// OpenCut-inspired neutral dark palette: zinc surfaces + one indigo accent.
-const COL_BG: Color32 = Color32::from_rgb(9, 9, 11);
-const COL_PANEL: Color32 = Color32::from_rgb(17, 17, 20);
-const COL_PANEL_2: Color32 = Color32::from_rgb(25, 25, 29);
-const COL_PANEL_3: Color32 = Color32::from_rgb(12, 12, 15);
-const COL_BORDER: Color32 = Color32::from_rgb(42, 42, 48);
-const COL_MUTED: Color32 = Color32::from_rgb(161, 161, 170);
-const COL_TEXT: Color32 = Color32::from_rgb(250, 250, 250);
-const COL_ACCENT: Color32 = Color32::from_rgb(99, 102, 241);
-const COL_ACCENT_SOFT: Color32 = Color32::from_rgb(49, 46, 109);
-const COL_SUCCESS: Color32 = Color32::from_rgb(74, 222, 128);
-const COL_DANGER: Color32 = Color32::from_rgb(248, 113, 113);
+// OpenReel dark palette: deep blue-zinc surfaces with an indigo/cyan accent.
+const COL_BG: Color32 = Color32::from_rgb(8, 9, 13);
+const COL_PANEL: Color32 = Color32::from_rgb(15, 17, 24);
+const COL_PANEL_2: Color32 = Color32::from_rgb(22, 25, 36);
+const COL_PANEL_3: Color32 = Color32::from_rgb(11, 13, 19);
+const COL_BORDER: Color32 = Color32::from_rgb(40, 45, 62);
+const COL_MUTED: Color32 = Color32::from_rgb(150, 158, 176);
+const COL_TEXT: Color32 = Color32::from_rgb(246, 247, 251);
+const COL_ACCENT: Color32 = Color32::from_rgb(109, 106, 252);
+const COL_ACCENT_SOFT: Color32 = Color32::from_rgb(42, 43, 106);
+const COL_SUCCESS: Color32 = Color32::from_rgb(52, 211, 153);
+const COL_DANGER: Color32 = Color32::from_rgb(251, 113, 133);
+const COL_WARN: Color32 = Color32::from_rgb(251, 191, 36);
 
 const RULER_H: f32 = 26.0;
 const LANE_H: f32 = 50.0;
@@ -179,6 +180,7 @@ enum ConfirmAction {
 }
 
 pub struct OpenReelApp {
+    startup_paths: Vec<PathBuf>,
     project: Project,
     past: Vec<Project>,
     future: Vec<Project>,
@@ -238,6 +240,8 @@ pub struct OpenReelApp {
     update_download_asset: Option<String>,
     ffmpeg_ok: bool,
     show_ffmpeg_help: bool,
+    logo: TextureHandle,
+    show_help: bool,
     auto_quality: autocaption::Quality,
     auto_language: autocaption::Language,
     autocaption_rx: Option<Receiver<autocaption::Event>>,
@@ -386,7 +390,7 @@ fn clip_rect_for(canvas: Rect, clip: &Clip, pps: f32, track_idx: usize) -> Rect 
 }
 
 impl OpenReelApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, startup_paths: Vec<PathBuf>) -> Self {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = COL_BG;
         visuals.window_fill = COL_PANEL;
@@ -401,17 +405,53 @@ impl OpenReelApp {
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(36, 36, 42);
         visuals.widgets.active.bg_fill = COL_ACCENT;
         visuals.widgets.active.weak_bg_fill = COL_ACCENT;
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(99, 102, 241, 120);
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(109, 106, 252, 125);
         visuals.selection.stroke = Stroke::new(1.0_f32, COL_ACCENT);
         visuals.window_stroke = Stroke::new(1.0_f32, COL_BORDER);
+        visuals.window_rounding = 12.0.into();
+        visuals.menu_rounding = 10.0.into();
+        for widget in [
+            &mut visuals.widgets.noninteractive,
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.rounding = 7.0.into();
+            widget.expansion = 0.0;
+        }
+        visuals.widgets.inactive.fg_stroke.color = COL_TEXT;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, COL_BORDER);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(78, 86, 112));
+        visuals.widgets.active.fg_stroke.color = COL_TEXT;
         cc.egui_ctx.set_visuals(visuals);
 
         let mut style = (*cc.egui_ctx.style()).clone();
         style.spacing.item_spacing = vec2(8.0, 7.0);
         style.spacing.button_padding = vec2(10.0, 5.0);
-        style.spacing.interact_size.y = 26.0;
+        style.spacing.interact_size.y = 27.0;
         style.spacing.scroll.bar_width = 8.0;
+        style.spacing.combo_width = 110.0;
         cc.egui_ctx.set_style(style);
+
+        let logo = image::load_from_memory(include_bytes!("../packaging/icons/256x256.png"))
+            .ok()
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                cc.egui_ctx.load_texture(
+                    "openreel-logo",
+                    ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw()),
+                    TextureOptions::LINEAR,
+                )
+            })
+            .unwrap_or_else(|| {
+                cc.egui_ctx.load_texture(
+                    "openreel-logo-fallback",
+                    ColorImage::from_rgba_unmultiplied([1, 1], &[109, 106, 252, 255]),
+                    TextureOptions::LINEAR,
+                )
+            });
 
         let (waveform_tx, waveform_rx) = channel();
         let recent_projects = app_paths::load_recent();
@@ -421,6 +461,7 @@ impl OpenReelApp {
             .filter(|p| !p.assets.is_empty() || !p.clips.is_empty());
 
         Self {
+            startup_paths,
             project: Project::default(),
             past: Vec::new(),
             future: Vec::new(),
@@ -480,6 +521,8 @@ impl OpenReelApp {
             update_download_asset: None,
             ffmpeg_ok: binary_available("ffmpeg") && binary_available("ffprobe"),
             show_ffmpeg_help: false,
+            logo,
+            show_help: false,
             auto_quality: autocaption::Quality::Fast,
             auto_language: autocaption::Language::from_system(),
             autocaption_rx: None,
@@ -2361,16 +2404,49 @@ impl OpenReelApp {
         }
 
         if active.is_empty() && !text_drawn {
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "Adicione mídia à timeline para visualizar",
-                FontId::proportional(12.0),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 58),
-            );
+            if self.project.assets.is_empty() && self.project.clips.is_empty() {
+                let center = stage.center();
+                let logo_rect =
+                    Rect::from_center_size(pos2(center.x, center.y - 66.0), vec2(86.0, 86.0));
+                painter.image(
+                    self.logo.id(),
+                    logo_rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 245),
+                );
+                painter.text(
+                    pos2(center.x, center.y + 4.0),
+                    Align2::CENTER_CENTER,
+                    "Comece seu próximo vídeo",
+                    FontId::proportional(18.0),
+                    Color32::from_rgb(238, 241, 250),
+                );
+                painter.text(
+                    pos2(center.x, center.y + 29.0),
+                    Align2::CENTER_CENTER,
+                    "Importe mídias no painel esquerdo ou arraste e solte arquivos aqui",
+                    FontId::proportional(11.5),
+                    COL_MUTED,
+                );
+                painter.text(
+                    pos2(center.x, center.y + 52.0),
+                    Align2::CENTER_CENTER,
+                    "MP4 · MOV · MKV · WEBM · MP3 · WAV · PNG · JPG",
+                    FontId::proportional(9.5),
+                    Color32::from_rgb(85, 95, 118),
+                );
+            } else {
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Arraste mídia do painel esquerdo para a timeline",
+                    FontId::proportional(12.0),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 70),
+                );
+            }
         }
 
-        // Badge
+        // Badge (rounded pill)
         let badge = format!(
             "{}×{} · {} fps",
             self.project.width,
@@ -2381,12 +2457,29 @@ impl OpenReelApp {
                 format!("{:.2}", self.project.fps)
             }
         );
-        painter.text(
-            pos2(rect.left() + 12.0, rect.top() + 10.0),
-            Align2::LEFT_TOP,
+        let badge_galley = painter.layout_no_wrap(
             badge,
-            FontId::proportional(10.5),
-            Color32::from_rgb(147, 160, 188),
+            FontId::proportional(10.0),
+            Color32::from_rgb(168, 178, 202),
+        );
+        let badge_rect = Rect::from_min_size(
+            pos2(rect.left() + 10.0, rect.top() + 10.0),
+            badge_galley.size() + vec2(16.0, 8.0),
+        );
+        painter.rect_filled(
+            badge_rect,
+            7.0,
+            Color32::from_rgba_unmultiplied(9, 11, 17, 205),
+        );
+        painter.rect_stroke(
+            badge_rect,
+            7.0_f32,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 16)),
+        );
+        painter.galley(
+            badge_rect.min + vec2(8.0, 4.0),
+            badge_galley,
+            Color32::from_rgb(168, 178, 202),
         );
     }
 
@@ -2401,6 +2494,7 @@ impl OpenReelApp {
         let mut export_clicked = false;
         let mut recent_clicked = false;
         let mut update_clicked = false;
+        let mut help_clicked = false;
         let exporting = self.export_rx.is_some();
         let update_version = self.update_available.as_ref().map(|i| i.version.clone());
         let current_version = update::current_version();
@@ -2409,35 +2503,34 @@ impl OpenReelApp {
         let dirty = self.is_dirty();
 
         egui::TopBottomPanel::top("topbar")
-            .exact_height(46.0)
+            .exact_height(50.0)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(2.0);
-                    let logo_rect = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover()).0;
-                    ui.painter().rect_filled(logo_rect, 7.0, COL_ACCENT);
-                    ui.painter().text(
-                        logo_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "▶",
-                        FontId::proportional(12.0),
+                    ui.add_space(4.0);
+                    let logo_rect = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover()).0;
+                    ui.painter().image(
+                        self.logo.id(),
+                        logo_rect,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
+                    ui.add_space(3.0);
                     ui.label(
                         RichText::new("OpenReel")
                             .strong()
-                            .size(13.5)
+                            .size(14.0)
                             .color(COL_TEXT),
                     );
                     ui.label(
                         RichText::new("/")
                             .size(12.0)
-                            .color(Color32::from_rgb(75, 75, 85)),
+                            .color(Color32::from_rgb(72, 78, 100)),
                     );
                     let mut name = self.project.name.clone();
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut name)
-                                .desired_width(210.0)
+                                .desired_width(205.0)
                                 .frame(false)
                                 .hint_text("Nome do projeto"),
                         )
@@ -2446,13 +2539,13 @@ impl OpenReelApp {
                         self.project.name = name;
                     }
                     if dirty {
-                        ui.label(
-                            RichText::new("• alterações não salvas")
-                                .size(10.5)
-                                .color(COL_MUTED),
-                        );
+                        ui.label(RichText::new("● não salvo").size(10.0).color(COL_MUTED));
                     } else if self.project_path.is_some() {
-                        ui.label(RichText::new("Salvo").size(10.5).color(COL_MUTED));
+                        ui.label(
+                            RichText::new("✓ salvo")
+                                .size(10.0)
+                                .color(Color32::from_rgb(108, 125, 150)),
+                        );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let export_btn = egui::Button::new(
@@ -2467,10 +2560,10 @@ impl OpenReelApp {
                         )
                         .fill(COL_ACCENT)
                         .stroke(Stroke::NONE)
-                        .min_size(vec2(84.0, 28.0));
+                        .min_size(vec2(90.0, 30.0));
                         if ui
                             .add_enabled(can_export && !exporting, export_btn)
-                            .on_hover_text("Exportar MP4 (H.264 + AAC) via FFmpeg")
+                            .on_hover_text("Exportar vídeo/áudio/GIF via FFmpeg")
                             .clicked()
                         {
                             export_clicked = true;
@@ -2480,44 +2573,49 @@ impl OpenReelApp {
                             ("Abrir", &mut open_clicked),
                             ("Novo", &mut new_clicked),
                         ] {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(label).size(12.0).color(COL_TEXT),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE)
-                                    .min_size(vec2(52.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            let btn =
+                                egui::Button::new(RichText::new(label).size(11.5).color(COL_TEXT))
+                                    .fill(COL_PANEL_3)
+                                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                                    .min_size(vec2(56.0, 28.0));
+                            if ui.add(btn).clicked() {
                                 *action = true;
                             }
                         }
-                        if !self.recent_projects.is_empty()
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Recentes").size(12.0).color(COL_TEXT),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE)
-                                    .min_size(vec2(62.0, 28.0)),
-                                )
-                                .clicked()
+                        if !self.recent_projects.is_empty() {
+                            let btn = egui::Button::new(
+                                RichText::new("Recentes").size(11.5).color(COL_TEXT),
+                            )
+                            .fill(COL_PANEL_3)
+                            .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                            .min_size(vec2(68.0, 28.0));
+                            if ui.add(btn).on_hover_text("Abrir projeto recente").clicked() {
+                                recent_clicked = true;
+                            }
+                        }
+                        let help_btn = egui::Button::new(
+                            RichText::new("?").strong().size(12.0).color(COL_TEXT),
+                        )
+                        .fill(COL_PANEL_3)
+                        .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                        .min_size(vec2(28.0, 28.0));
+                        if ui
+                            .add(help_btn)
+                            .on_hover_text("Ajuda, atalhos e sobre (F1)")
+                            .clicked()
                         {
-                            recent_clicked = true;
+                            help_clicked = true;
                         }
                         if let Some(version) = &update_version {
                             let btn = egui::Button::new(
                                 RichText::new(format!("⬆ Atualização v{version}"))
                                     .strong()
-                                    .color(Color32::from_rgb(8, 18, 14))
+                                    .color(Color32::from_rgb(6, 26, 20))
                                     .size(10.5),
                             )
                             .fill(COL_SUCCESS)
                             .stroke(Stroke::NONE)
-                            .min_size(vec2(140.0, 26.0));
+                            .min_size(vec2(142.0, 28.0));
                             if ui
                                 .add(btn)
                                 .on_hover_text("Nova versão disponível — clique para atualizar")
@@ -2526,18 +2624,17 @@ impl OpenReelApp {
                                 update_clicked = true;
                             }
                         }
+                        let version_btn = egui::Button::new(
+                            RichText::new(format!("v{current_version}"))
+                                .size(10.5)
+                                .color(COL_MUTED),
+                        )
+                        .fill(COL_PANEL_3)
+                        .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                        .min_size(vec2(54.0, 28.0));
                         if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(format!("v{current_version}"))
-                                        .size(10.5)
-                                        .color(COL_MUTED),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .min_size(vec2(46.0, 26.0)),
-                            )
-                            .on_hover_text("Verificar atualizações")
+                            .add(version_btn)
+                            .on_hover_text("Verificar atualizações no GitHub")
                             .clicked()
                         {
                             update_clicked = true;
@@ -2551,9 +2648,9 @@ impl OpenReelApp {
                                             .color(Color32::from_rgb(40, 22, 4))
                                             .size(10.5),
                                     )
-                                    .fill(Color32::from_rgb(251, 191, 36))
+                                    .fill(COL_WARN)
                                     .stroke(Stroke::NONE)
-                                    .min_size(vec2(118.0, 26.0)),
+                                    .min_size(vec2(118.0, 28.0)),
                                 )
                                 .on_hover_text("FFmpeg é necessário para importar e exportar")
                                 .clicked()
@@ -2561,7 +2658,11 @@ impl OpenReelApp {
                                 self.show_ffmpeg_help = true;
                             }
                         }
-                        ui.label(RichText::new("● Local").size(10.5).color(COL_MUTED));
+                        ui.label(
+                            RichText::new("● Local")
+                                .size(10.0)
+                                .color(Color32::from_rgb(118, 132, 156)),
+                        );
                     });
                 });
             });
@@ -2580,6 +2681,9 @@ impl OpenReelApp {
         }
         if recent_clicked {
             self.show_recent = true;
+        }
+        if help_clicked {
+            self.show_help = true;
         }
         if update_clicked {
             self.show_update = true;
@@ -2622,12 +2726,16 @@ impl OpenReelApp {
                                 .size(11.5)
                                 .color(if selected { COL_TEXT } else { COL_MUTED }),
                         )
-                        .fill(if selected { COL_PANEL_2 } else { Color32::TRANSPARENT })
+                        .fill(if selected { COL_ACCENT_SOFT } else { Color32::TRANSPARENT })
                         .stroke(Stroke::new(
                             1.0_f32,
-                            if selected { COL_BORDER } else { Color32::TRANSPARENT },
+                            if selected {
+                                COL_ACCENT
+                            } else {
+                                Color32::TRANSPARENT
+                            },
                         ))
-                        .min_size(vec2(w, 26.0));
+                        .min_size(vec2(w, 30.0));
                         if ui.add(btn).clicked() {
                             new_tab = tab;
                         }
@@ -2639,9 +2747,17 @@ impl OpenReelApp {
                     BrowserTab::Media => {
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("＋ Importar mídia").size(12.0))
-                                    .min_size(vec2(ui.available_width(), 28.0)),
+                                egui::Button::new(
+                                    RichText::new("＋ Importar mídia")
+                                        .strong()
+                                        .color(Color32::WHITE)
+                                        .size(12.0),
+                                )
+                                .fill(COL_ACCENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(vec2(ui.available_width(), 30.0)),
                             )
+                            .on_hover_text("Ou arraste e solte arquivos na janela")
                             .clicked()
                         {
                             import_clicked = true;
@@ -2651,22 +2767,41 @@ impl OpenReelApp {
                             .id_salt("media_scroll")
                             .show(ui, |ui| {
                                 if self.project.assets.is_empty() {
-                                    ui.add_space(24.0);
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new("Nenhuma mídia importada")
-                                                .strong()
-                                                .size(12.0),
-                                        );
-                                        ui.add_space(2.0);
-                                        ui.label(
-                                            RichText::new(
-                                                "Importe vídeos, imagens ou áudios do seu computador para começar.",
-                                            )
-                                            .size(10.5)
-                                            .color(COL_MUTED),
-                                        );
-                                    });
+                                    ui.add_space(10.0);
+                                    egui::Frame::default()
+                                        .fill(COL_PANEL_3)
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                                        ))
+                                        .show(ui, |ui| {
+                                            ui.add_space(18.0);
+                                            ui.vertical_centered(|ui| {
+                                                ui.label(
+                                                    RichText::new("Solte arquivos aqui")
+                                                        .strong()
+                                                        .size(12.5)
+                                                        .color(COL_TEXT),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Vídeos, imagens e áudios do seu computador",
+                                                    )
+                                                    .size(10.5)
+                                                    .color(COL_MUTED),
+                                                );
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "ou use o botão Importar mídia acima",
+                                                    )
+                                                    .size(9.5)
+                                                    .color(Color32::from_rgb(105, 115, 138)),
+                                                );
+                                            });
+                                            ui.add_space(18.0);
+                                        });
                                 }
 
                                 for (i, asset) in self.project.assets.iter().enumerate() {
@@ -3228,7 +3363,12 @@ impl OpenReelApp {
         ui.separator();
         ui.label(RichText::new("ÁUDIO").strong().size(10.0).color(COL_MUTED));
         let duck_on = self.project.auto_duck == Some(true);
-        if small_toggle(ui, "Ducking automático (música sob voz)", duck_on) {
+        let duck_label = if duck_on {
+            "Ducking automático · ligado"
+        } else {
+            "Ducking automático · desligado"
+        };
+        if small_toggle(ui, duck_label, duck_on) {
             let mut next = self.project.clone();
             next.auto_duck = if duck_on { None } else { Some(true) };
             self.commit(next);
@@ -4309,49 +4449,70 @@ impl OpenReelApp {
             }
             self.paint_preview(ctx, ui, rect);
 
+            ui.add_space(3.0);
             ui.horizontal(|ui| {
-                if ui.button("↺").on_hover_text("Voltar ao início").clicked() {
+                ui.add_space(2.0);
+                let restart_btn = egui::Button::new(RichText::new("↺").size(14.0).color(COL_TEXT))
+                    .fill(COL_PANEL_3)
+                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                    .min_size(vec2(32.0, 31.0));
+                if ui
+                    .add(restart_btn)
+                    .on_hover_text("Voltar ao início")
+                    .clicked()
+                {
                     self.restart();
                 }
                 let total = self.total();
                 let play_label = if self.playing {
-                    "⏸ Pausar"
+                    "⏸  Pausar"
                 } else {
-                    "▶ Reproduzir"
+                    "▶  Reproduzir"
                 };
                 if ui
                     .add_enabled(
                         total > 0.0,
-                        egui::Button::new(RichText::new(play_label).strong().color(Color32::WHITE))
-                            .fill(COL_ACCENT),
+                        egui::Button::new(
+                            RichText::new(play_label)
+                                .strong()
+                                .color(Color32::WHITE)
+                                .size(12.0),
+                        )
+                        .fill(COL_ACCENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(108.0, 31.0)),
                     )
+                    .on_hover_text("Espaço")
                     .clicked()
                 {
                     self.toggle_play();
                 }
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new(format_time(self.current_time))
                         .strong()
-                        .monospace(),
+                        .monospace()
+                        .size(12.5),
                 );
                 ui.label(
                     RichText::new(format!("/ {}", format_time(total)))
                         .color(COL_MUTED)
-                        .monospace(),
+                        .monospace()
+                        .size(11.0),
                 );
+                ui.add_space(2.0);
                 if small_toggle(ui, "↻ Repetir", self.loop_playback) {
                     self.loop_playback = !self.loop_playback;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(
-                            "Espaço play/pause · C/⌘B dividir · ⌘C/⌘V/⌘D copiar/colar/duplicar · Del remover",
-                        )
-                        .size(9.5)
-                        .color(Color32::from_rgb(95, 95, 105)),
+                        RichText::new("F1 ajuda · Espaço play/pause · S dividir · ⌘S salvar")
+                            .size(9.5)
+                            .color(Color32::from_rgb(104, 114, 136)),
                     );
                 });
             });
+            ui.add_space(3.0);
         });
     }
 
@@ -5769,6 +5930,171 @@ impl OpenReelApp {
             }
         }
 
+        if self.show_help {
+            let mut close = false;
+            let mut go_update = false;
+            let mut open_github = false;
+            let mut open_releases = false;
+            egui::Window::new(RichText::new("Ajuda e sobre").strong())
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_width(520.0);
+                    ui.horizontal(|ui| {
+                        let (logo_rect, _) =
+                            ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                        ui.painter().image(
+                            self.logo.id(),
+                            logo_rect,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("OpenReel").strong().size(18.0));
+                            ui.label(
+                                RichText::new(format!(
+                                    "Versão {} · Editor de vídeo open source (MIT)",
+                                    update::current_version()
+                                ))
+                                .size(11.0)
+                                .color(COL_MUTED),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(if self.ffmpeg_ok {
+                                        "● FFmpeg OK"
+                                    } else {
+                                        "● FFmpeg ausente"
+                                    })
+                                    .size(10.0)
+                                    .color(if self.ffmpeg_ok {
+                                        COL_SUCCESS
+                                    } else {
+                                        COL_WARN
+                                    }),
+                                );
+                                ui.label(
+                                    RichText::new("· 100% local, sem upload")
+                                        .size(10.0)
+                                        .color(COL_MUTED),
+                                );
+                            });
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.label(
+                        RichText::new("ATALHOS DE TECLADO")
+                            .strong()
+                            .size(10.0)
+                            .color(COL_MUTED),
+                    );
+                    let shortcuts = [
+                        ("Espaço", "Reproduzir / pausar"),
+                        ("J / K / L", "Voltar 1s / pausar / reproduzir"),
+                        (", / .", "Quadro anterior / próximo"),
+                        ("S, C ou ⌘/Ctrl+B", "Dividir clipe no playhead"),
+                        ("Del / Backspace", "Remover seleção"),
+                        ("⌘/Ctrl+C / V / D", "Copiar / colar / duplicar"),
+                        ("⌘/Ctrl+A", "Selecionar todos os clipes"),
+                        ("⌘/Ctrl+Z / ⇧Z", "Desfazer / refazer"),
+                        ("Z", "Ajustar zoom à timeline"),
+                        ("⌘/Ctrl+N / O / S", "Novo / abrir / salvar"),
+                        ("F1", "Abrir esta ajuda"),
+                    ];
+                    egui::Grid::new("openreel_shortcuts")
+                        .num_columns(2)
+                        .spacing([20.0, 5.0])
+                        .show(ui, |ui| {
+                            for (key, desc) in shortcuts {
+                                ui.label(
+                                    RichText::new(key).strong().size(10.5).color(COL_TEXT),
+                                );
+                                ui.label(RichText::new(desc).size(10.5).color(COL_MUTED));
+                                ui.end_row();
+                            }
+                        });
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Verificar atualizações").size(11.0),
+                                )
+                                .fill(COL_PANEL_3)
+                                .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                                .min_size(vec2(140.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            go_update = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("GitHub").size(11.0))
+                                    .fill(COL_PANEL_3)
+                                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                                    .min_size(vec2(72.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            open_github = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Releases").size(11.0))
+                                    .fill(COL_PANEL_3)
+                                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                                    .min_size(vec2(78.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            open_releases = true;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Inspirado no OpenCut (MIT). FFmpeg/FFprobe são requisitos de runtime; as legendas automáticas usam whisper.cpp local. O OpenReel não é afiliado ao CapCut/ByteDance.",
+                        )
+                        .size(9.5)
+                        .color(COL_MUTED),
+                    );
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Fechar").strong().color(Color32::WHITE),
+                                )
+                                .fill(COL_ACCENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(vec2(84.0, 28.0)),
+                            )
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+            if go_update {
+                self.show_help = false;
+                self.show_update = true;
+                self.start_update_check(ctx);
+            }
+            if open_github {
+                open_os_url("https://github.com/St3rbenK/openreel");
+            }
+            if open_releases {
+                open_os_url("https://github.com/St3rbenK/openreel/releases");
+            }
+            if close {
+                self.show_help = false;
+            }
+        }
+
         // Update dialog / "localzinho" de atualização.
         if self.show_update {
             let available = self.update_available.clone();
@@ -6173,10 +6499,16 @@ impl OpenReelApp {
             self.stop_audio();
             self.current_time = (self.current_time + step).min(self.total());
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.show_help = true;
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.context_menu = None;
             self.preview_drag = None;
             self.extra_selected.clear();
+            self.show_help = false;
+            self.show_recent = false;
+            self.show_update = false;
         }
         let split_c = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::C));
         if split_c {
@@ -6221,6 +6553,17 @@ impl eframe::App for OpenReelApp {
         if !self.update_checked {
             self.update_checked = true;
             self.start_update_check(ctx);
+            if !self.startup_paths.is_empty() {
+                let paths = std::mem::take(&mut self.startup_paths);
+                if let Some(project_file) = paths
+                    .iter()
+                    .find(|p| p.to_string_lossy().to_lowercase().ends_with(".json"))
+                {
+                    self.do_open_project_path(project_file.clone());
+                } else {
+                    self.import_paths(paths);
+                }
+            }
         }
 
         if self.playing {

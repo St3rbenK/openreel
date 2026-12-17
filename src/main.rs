@@ -38,9 +38,15 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    let startup_paths: Vec<std::path::PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.exists())
+        .collect();
+
     eframe::run_native(
         "OpenReel",
         options,
-        Box::new(|cc| Ok(Box::new(OpenReelApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(OpenReelApp::new(cc, startup_paths)))),
     )
 }

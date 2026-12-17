@@ -30,8 +30,13 @@ O app também verifica automaticamente o **GitHub Releases** ao abrir: quando h�
 
 ## Recursos
 
+### Design e experiência
+- **Novo ícone OpenReel** em squircle com gradiente índigo→azul→ciano e moldura de vídeo com play em recorte: gerado em todos os tamanhos e empacotado como **PNG (16–1024), ICNS (macOS, 10 tamanhos) e ICO (Windows, 16–256)**, além de **8 tamanhos hicolor** em `.deb`/`.rpm`/tar.gz no Linux. No Windows o ícone e os metadados de versão também ficam **embutidos no `openreel.exe`** (winresource); no macOS o `.app` usa o ICNS via `Info.plist`; a janela e a barra superior usam o novo ícone.
+- **Interface refinada**: paleta azul-ardósia profunda com acento índigo, cantos arredondados consistentes nos widgets, barra superior redesenhada com logo, botões de arquivo delimitados, chip de versão, aviso de atualização e ajuda; abas segmentadas com estado ativo destacado; área de preview com cartão de boas-vindas, badge arredondado e barra de transporte mais clara; estados vazios com zona de soltar arquivos; **modal Ajuda e Sobre (F1)** com logo, status do FFmpeg, tabela de atalhos, créditos e links GitHub/Releases.
+- **Integração desktop**: aceita arquivos e projetos `.openreel.json` passados por linha de comando (`openreel vídeo.mp4` / `openreel projeto.openreel.json`), e o `.desktop` usa `Exec=openreel %F`.
+
 ### Fluxo linear de edição (importar → editar → exportar)
-- **Barra superior** com projeto, Novo/Abrir/Recentes/Salvar, indicador de alterações não salvas, chip de versão/atualização e Exportar.
+- **Barra superior** com projeto, Novo/Abrir/Recentes/Salvar, indicador de alterações não salvas, ajuda `?`, chip de versão/atualização e Exportar.
 - **Painel esquerdo com abas** no estilo CapCut/OpenCut:
   - **Mídia** — importe arrastando arquivos para a janela ou pelo botão; adicione na trilha principal, overlay ou áudio em um clique.
   - **Texto** — presets *Texto*, *Título*, *Etiqueta*, *Destaque* e *Neon*, adicionados no playhead.
@@ -90,9 +95,10 @@ Os testes cobrem parser/gerador SRT, posições de legenda, estimativa de export
 
 ### Empacotamento
 
+- **Ícones:** `packaging/make_icons.py` gera `packaging/icons/*.png`, `icon.icns` (via iconutil/sips) e `icon.ico` (multi-resolução) sem dependências externas.
 - **macOS:** `packaging/macos/build_macos.sh [binário]` gera `.app` + `.dmg` (suporta binário universal via `lipo`; `DMG_ARCH=universal` controla o nome do arquivo).
-- **Linux:** `packaging/linux/build_deb.sh` gera `.deb` e `packaging/linux/build_rpm.sh` gera `.rpm` com rpmbuild.
-- **Windows:** `packaging/windows/openreel.wxs` gera o `.msi` com WiX v3 (candle/light).
+- **Linux:** `packaging/linux/build_deb.sh` gera `.deb` e `packaging/linux/build_rpm.sh` gera `.rpm` com rpmbuild, ambos instalando ícones hicolor em 8 tamanhos e `.desktop` com `Exec=openreel %F`.
+- **Windows:** `build.rs` embute ícone e versão no `openreel.exe` via `winresource`; `packaging/windows/openreel.wxs` gera o `.msi` com WiX v3 (candle/light).
 - **GitHub Actions:** `.github/workflows/release.yml` roda em tags `v*`, compila macOS universal, Linux e Windows, empacota DMG/MSI/ZIP/DEB/RPM/TAR.GZ e publica automaticamente no GitHub Releases.
 
 ## Atalhos de teclado
@@ -108,6 +114,7 @@ Os testes cobrem parser/gerador SRT, posições de legenda, estimativa de export
 | `⌘/Ctrl+A` | Selecionar todos os clipes |
 | `Shift+clique` | Adicionar/remover clipe da seleção |
 | `Z` | Ajustar zoom à timeline |
+| `F1` | Abrir Ajuda e Sobre |
 | `Esc` | Fechar menu / limpar seleção |
 | `⌘/Ctrl+Z` | Desfazer |
 | `⇧⌘/Ctrl+Z` ou `Ctrl+Y` | Refazer |

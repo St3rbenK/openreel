@@ -10,13 +10,16 @@ mkdir -p \
   "$STAGE/DEBIAN" \
   "$STAGE/usr/bin" \
   "$STAGE/usr/share/applications" \
-  "$STAGE/usr/share/icons/hicolor/256x256/apps" \
   "$STAGE/usr/share/metainfo"
 
 install -m 755 "$ROOT/target/release/openreel" "$STAGE/usr/bin/openreel"
 install -m 644 "$ROOT/packaging/linux/openreel.desktop" "$STAGE/usr/share/applications/openreel.desktop"
-install -m 644 "$ROOT/packaging/icons/256x256.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/openreel.png"
 install -m 644 "$ROOT/packaging/linux/openreel.metainfo.xml" "$STAGE/usr/share/metainfo/openreel.metainfo.xml"
+for SIZE in 16 24 32 48 64 128 256 512; do
+  DIR="$STAGE/usr/share/icons/hicolor/${SIZE}x${SIZE}/apps"
+  mkdir -p "$DIR"
+  install -m 644 "$ROOT/packaging/icons/${SIZE}x${SIZE}.png" "$DIR/openreel.png"
+done
 
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: openreel

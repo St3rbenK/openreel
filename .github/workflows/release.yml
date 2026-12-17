@@ -66,10 +66,13 @@ jobs:
           packaging/linux/build_deb.sh
           packaging/linux/build_rpm.sh
           STAGE="$(mktemp -d)"
-          mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps"
+          mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/applications"
           install -m 755 target/release/openreel "$STAGE/usr/bin/openreel"
           install -m 644 packaging/linux/openreel.desktop "$STAGE/usr/share/applications/openreel.desktop"
-          install -m 644 packaging/icons/256x256.png "$STAGE/usr/share/icons/hicolor/256x256/apps/openreel.png"
+          for SIZE in 16 24 32 48 64 128 256 512; do
+            mkdir -p "$STAGE/usr/share/icons/hicolor/${SIZE}x${SIZE}/apps"
+            install -m 644 "packaging/icons/${SIZE}x${SIZE}.png" "$STAGE/usr/share/icons/hicolor/${SIZE}x${SIZE}/apps/openreel.png"
+          done
           tar -czf dist/OpenReel-linux-x86_64.tar.gz -C "$STAGE" usr
           rm -rf "$STAGE"
           ls -lh dist
