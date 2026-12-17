@@ -228,7 +228,8 @@ mod tests {
     #[ignore = "consulta a API real do GitHub"]
     fn live_latest_release_check() {
         let info = check_latest().expect("GitHub release check failed");
-        assert_eq!(info.tag, "v0.2.0");
+        assert!(!info.tag.is_empty());
+        assert!(parse_version(&info.version).is_some());
         assert!(!info.assets.is_empty());
         assert!(recommended_asset(&info.assets).is_some());
     }

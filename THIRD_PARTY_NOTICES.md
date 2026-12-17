@@ -35,6 +35,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## whisper.cpp / whisper-rs
+
+As legendas automáticas usam `whisper-rs`/`whisper.cpp` (MIT) e modelos
+multilíngues do projeto `ggerganov/whisper.cpp` hospedados no Hugging Face,
+baixados localmente na primeira utilização.
+
 ## Crates Rust
 
 As dependências Rust utilizadas (eframe/egui, rfd, ab_glyph, image, ureq,
