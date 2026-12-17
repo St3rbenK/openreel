@@ -12,17 +12,54 @@ pub fn find_binary(name: &str) -> String {
             return explicit;
         }
     }
-    let candidates = [
+    // Prefer a binary bundled next to the application (app Resources, exe dir).
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let exe_name = if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.to_string()
+            };
+            let candidates = [
+                dir.join(&exe_name),
+                dir.join("bin").join(&exe_name),
+                dir.join("ffmpeg").join(&exe_name),
+                dir.join("..").join("Resources").join(&exe_name),
+                dir.join("..").join("Frameworks").join(&exe_name),
+            ];
+            for c in candidates {
+                if c.exists() {
+                    return c.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
+    let mut candidates = vec![
         format!("/usr/local/bin/{name}"),
         format!("/opt/homebrew/bin/{name}"),
         format!("/usr/bin/{name}"),
     ];
+    if cfg!(windows) {
+        candidates.push(format!("C:\\ffmpeg\\bin\\{name}.exe"));
+    }
     for c in candidates {
         if Path::new(&c).exists() {
             return c;
         }
     }
     name.to_string()
+}
+
+/// True when the given binary (ffmpeg/ffprobe) can be executed.
+pub fn binary_available(name: &str) -> bool {
+    Command::new(find_binary(name))
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 fn image_extensions() -> &'static [&'static str] {

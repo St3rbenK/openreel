@@ -5,8 +5,8 @@ use crate::export::{
     ExportOptions, ExportQuality, Resolution, FRAME_RATES,
 };
 use crate::media::{
-    find_binary, probe_media, spawn_preview_worker, thumbnail_frame, waveform_peaks,
-    SharedFrameRef, PEAKS_PER_SECOND, THUMB_H, THUMB_W,
+    binary_available, find_binary, probe_media, spawn_preview_worker, thumbnail_frame,
+    waveform_peaks, SharedFrameRef, PEAKS_PER_SECOND, THUMB_H, THUMB_W,
 };
 use crate::model::*;
 use crate::project_io;
@@ -227,6 +227,8 @@ pub struct OpenReelApp {
     update_downloading: bool,
     update_download_done: Option<Result<PathBuf, String>>,
     update_download_asset: Option<String>,
+    ffmpeg_ok: bool,
+    show_ffmpeg_help: bool,
 }
 
 fn track_color(track: TrackId) -> Color32 {
@@ -460,6 +462,8 @@ impl OpenReelApp {
             update_downloading: false,
             update_download_done: None,
             update_download_asset: None,
+            ffmpeg_ok: binary_available("ffmpeg") && binary_available("ffprobe"),
+            show_ffmpeg_help: false,
         }
     }
 
@@ -2029,6 +2033,7 @@ impl OpenReelApp {
         let exporting = self.export_rx.is_some();
         let update_version = self.update_available.as_ref().map(|i| i.version.clone());
         let current_version = update::current_version();
+        let ffmpeg_ok = self.ffmpeg_ok;
         let can_export = self.total() > 0.0;
         let dirty = self.is_dirty();
 
@@ -2165,6 +2170,25 @@ impl OpenReelApp {
                             .clicked()
                         {
                             update_clicked = true;
+                        }
+                        if !ffmpeg_ok {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("⚠ FFmpeg ausente")
+                                            .strong()
+                                            .color(Color32::from_rgb(40, 22, 4))
+                                            .size(10.5),
+                                    )
+                                    .fill(Color32::from_rgb(251, 191, 36))
+                                    .stroke(Stroke::NONE)
+                                    .min_size(vec2(118.0, 26.0)),
+                                )
+                                .on_hover_text("FFmpeg é necessário para importar e exportar")
+                                .clicked()
+                            {
+                                self.show_ffmpeg_help = true;
+                            }
                         }
                         ui.label(RichText::new("● Local").size(10.5).color(COL_MUTED));
                     });
@@ -4819,6 +4843,79 @@ impl OpenReelApp {
                 self.request_open_recent(path);
             } else if close {
                 self.show_recent = false;
+            }
+        }
+
+        if self.show_ffmpeg_help {
+            let mut close = false;
+            let mut open_download = false;
+            egui::Window::new(RichText::new("FFmpeg não encontrado").strong())
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_max_width(460.0);
+                    ui.label(
+                        RichText::new(
+                            "O OpenReel usa o FFmpeg/FFprobe para importar mídias, gerar waveforms e exportar vídeos. Instale o FFmpeg e reinicie o app:",
+                        )
+                        .size(11.5),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("macOS (Homebrew)").strong().size(11.0));
+                    ui.monospace("brew install ffmpeg");
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Ubuntu / Debian").strong().size(11.0));
+                    ui.monospace("sudo apt install ffmpeg");
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Fedora / openSUSE").strong().size(11.0));
+                    ui.monospace("sudo dnf install ffmpeg");
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Windows").strong().size(11.0));
+                    ui.monospace("winget install Gyan.FFmpeg");
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Alternativa: coloque ffmpeg/ffprobe ao lado do executável do OpenReel ou defina as variáveis FFMPEG_PATH e FFPROBE_PATH.",
+                        )
+                        .size(10.5)
+                        .color(COL_MUTED),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Abrir ffmpeg.org")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(COL_ACCENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(vec2(132.0, 27.0)),
+                            )
+                            .clicked()
+                        {
+                            open_download = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Fechar").size(11.5))
+                                    .fill(COL_PANEL_3)
+                                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                                    .min_size(vec2(84.0, 27.0)),
+                            )
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+            if open_download {
+                open_os_url("https://ffmpeg.org/download.html");
+            }
+            if close {
+                self.show_ffmpeg_help = false;
             }
         }
 

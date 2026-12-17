@@ -19,11 +19,14 @@ Baixe o instalador do seu sistema na página de [Releases](https://github.com/St
 
 O app também verifica automaticamente o **GitHub Releases** ao abrir: quando há uma versão nova, aparece um botão verde **“⬆ Atualização vX.Y.Z”** na barra superior com as notas da release, download do instalador recomendado para o seu sistema (DMG/MSI/DEB/RPM), barra de progresso e botão para abrir o instalador baixado. O chip `vX.Y.Z` abre o mesmo painel para verificar manualmente.
 
+> **Assinatura:** o app macOS é assinado em modo ad-hoc (roda em Intel e Apple Silicon). Se o Gatekeeper avisar que o app foi baixado da internet, clique com o botão direito em OpenReel → **Abrir** (ou `xattr -dr com.apple.quarantine /Applications/OpenReel.app`). O instalador do Windows não é assinado com certificado comercial; se o SmartScreen aparecer, clique em **Mais informações → Executar assim mesmo**.
+
 ### Requisitos de runtime
 
 - **FFmpeg / FFprobe** no `PATH` (ou `FFMPEG_PATH` / `FFPROBE_PATH`). No macOS: `brew install ffmpeg`; no Ubuntu/Debian: `sudo apt install ffmpeg`; no Fedora: `sudo dnf install ffmpeg`.
 - `ffplay` é opcional (usado para monitorar áudio durante o playback).
 - No Linux, o app usa o `xdg-desktop-portal` para os diálogos nativos de arquivo (padrão em desktops modernos).
+- Se o FFmpeg não for encontrado, o OpenReel mostra um aviso **“⚠ FFmpeg ausente”** na barra superior com instruções de instalação e opção de abrir ffmpeg.org.
 
 ## Recursos
 

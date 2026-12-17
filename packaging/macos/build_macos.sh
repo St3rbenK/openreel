@@ -21,6 +21,11 @@ cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
 cp "$ROOT/packaging/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
 
+# Ad-hoc signature so Apple Silicon accepts the app and Gatekeeper can open it.
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$APP"
+fi
+
 OUT_DIR="$ROOT/dist"
 mkdir -p "$OUT_DIR"
 DMG="$OUT_DIR/OpenReel-macos-${ARCH}.dmg"
