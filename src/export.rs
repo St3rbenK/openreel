@@ -917,7 +917,7 @@ fn run_ffmpeg_progress(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Falha ao executar ffmpeg ({ffmpeg}): {e}"))?;
+        .map_err(|e| crate::media::spawn_error("FFmpeg", &ffmpeg, &e))?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();

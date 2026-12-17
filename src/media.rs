@@ -12,42 +12,193 @@ pub fn find_binary(name: &str) -> String {
             return explicit;
         }
     }
-    // Prefer a binary bundled next to the application (app Resources, exe dir).
+    let exe_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+
+    // Prefer a binary bundled next to the application (app Resources, exe dir),
+    // or downloaded into the app configuration folder.
+    let mut local_candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let exe_name = if cfg!(windows) {
-                format!("{name}.exe")
-            } else {
-                name.to_string()
-            };
-            let candidates = [
+            local_candidates.extend([
                 dir.join(&exe_name),
                 dir.join("bin").join(&exe_name),
                 dir.join("ffmpeg").join(&exe_name),
+                dir.join("ffmpeg").join("bin").join(&exe_name),
                 dir.join("..").join("Resources").join(&exe_name),
+                dir.join("..")
+                    .join("Resources")
+                    .join("ffmpeg")
+                    .join(&exe_name),
                 dir.join("..").join("Frameworks").join(&exe_name),
-            ];
-            for c in candidates {
-                if c.exists() {
-                    return c.to_string_lossy().to_string();
-                }
+                dir.join("..").join("MacOS").join(&exe_name),
+            ]);
+        }
+    }
+    local_candidates.extend([
+        crate::app_paths::config_dir()
+            .join("ffmpeg")
+            .join(&exe_name),
+        crate::app_paths::config_dir()
+            .join("ffmpeg")
+            .join("bin")
+            .join(&exe_name),
+    ]);
+    for c in local_candidates {
+        if c.is_file() {
+            return c.to_string_lossy().to_string();
+        }
+    }
+
+    // Search PATH manually as a fallback (GUI apps on Windows may keep an old PATH).
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let c = dir.join(&exe_name);
+            if c.is_file() {
+                return c.to_string_lossy().to_string();
             }
         }
     }
-    let mut candidates = vec![
-        format!("/usr/local/bin/{name}"),
-        format!("/opt/homebrew/bin/{name}"),
-        format!("/usr/bin/{name}"),
-    ];
-    if cfg!(windows) {
-        candidates.push(format!("C:\\ffmpeg\\bin\\{name}.exe"));
-    }
-    for c in candidates {
-        if Path::new(&c).exists() {
-            return c;
+
+    #[cfg(windows)]
+    {
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            dirs.push(std::path::PathBuf::from(&pf).join("ffmpeg").join("bin"));
+        }
+        if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+            dirs.push(std::path::PathBuf::from(&pf86).join("ffmpeg").join("bin"));
+        }
+        if let Ok(program_data) = std::env::var("ProgramData") {
+            dirs.push(
+                std::path::PathBuf::from(&program_data)
+                    .join("chocolatey")
+                    .join("bin"),
+            );
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let local_path = std::path::PathBuf::from(&local);
+            dirs.push(local_path.join("Microsoft").join("WinGet").join("Links"));
+            dirs.push(local_path.join("Programs").join("ffmpeg").join("bin"));
+            dirs.push(local_path.join("ffmpeg").join("bin"));
+            let packages = local_path.join("Microsoft").join("WinGet").join("Packages");
+            if let Ok(entries) = std::fs::read_dir(&packages) {
+                for entry in entries.flatten() {
+                    let package_dir = entry.path();
+                    let label = entry.file_name().to_string_lossy().to_lowercase();
+                    if label.contains("ffmpeg") {
+                        if let Some(found) = find_file_bounded(&package_dir, &exe_name, 5) {
+                            return found.to_string_lossy().to_string();
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let home = std::path::PathBuf::from(&profile);
+            dirs.push(home.join("scoop").join("shims"));
+            dirs.push(
+                home.join("scoop")
+                    .join("apps")
+                    .join("ffmpeg")
+                    .join("current")
+                    .join("bin"),
+            );
+            dirs.push(home.join("bin"));
+        }
+        dirs.push(std::path::PathBuf::from(r"C:\ffmpeg\bin"));
+        dirs.push(std::path::PathBuf::from(r"C:\ffmpeg"));
+        dirs.push(std::path::PathBuf::from(r"C:\tools\ffmpeg\bin"));
+        for dir in dirs {
+            let c = dir.join(&exe_name);
+            if c.is_file() {
+                return c.to_string_lossy().to_string();
+            }
         }
     }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut candidates: Vec<std::path::PathBuf> = vec![
+            "/opt/homebrew/bin".into(),
+            "/usr/local/bin".into(),
+            "/opt/local/bin".into(),
+            "/usr/bin".into(),
+        ];
+        if let Ok(prefix) = std::env::var("HOMEBREW_PREFIX") {
+            candidates.insert(0, std::path::PathBuf::from(prefix).join("bin"));
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(std::path::PathBuf::from(&home).join("bin").join(&exe_name));
+            candidates.push(
+                std::path::PathBuf::from(&home)
+                    .join(".local")
+                    .join("bin")
+                    .join(&exe_name),
+            );
+        }
+        for dir in candidates {
+            let c = if dir.is_file() {
+                dir
+            } else {
+                dir.join(&exe_name)
+            };
+            if c.is_file() {
+                return c.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for dir in [
+            "/usr/bin",
+            "/usr/local/bin",
+            "/snap/bin",
+            "/var/lib/snapd/snap/bin",
+            "/home/linuxbrew/.linuxbrew/bin",
+        ] {
+            let c = Path::new(dir).join(&exe_name);
+            if c.is_file() {
+                return c.to_string_lossy().to_string();
+            }
+        }
+    }
+
     name.to_string()
+}
+
+#[cfg(windows)]
+fn find_file_bounded(dir: &Path, file_name: &str, depth: usize) -> Option<std::path::PathBuf> {
+    if depth == 0 {
+        return None;
+    }
+    let direct = dir.join(file_name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_file_bounded(&path, file_name, depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Friendly error for a failed Command spawn.
+pub fn spawn_error(tool: &str, binary: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!("{tool} não encontrado. Instale o FFmpeg ou configure FFMPEG_PATH/FFPROBE_PATH.")
+    } else {
+        format!("Falha ao executar {tool} ({binary}): {error}")
+    }
 }
 
 /// True when the given binary (ffmpeg/ffprobe) can be executed.
@@ -84,7 +235,7 @@ pub fn probe_media(path: &str) -> Result<MediaAsset, String> {
             path,
         ])
         .output()
-        .map_err(|e| format!("Falha ao executar ffprobe ({ffprobe}): {e}"))?;
+        .map_err(|e| spawn_error("FFprobe", &ffprobe, &e))?;
 
     if !output.status.success() {
         return Err(format!(
@@ -182,7 +333,7 @@ pub fn extract_frame(
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = cmd
         .output()
-        .map_err(|e| format!("Falha ao executar ffmpeg ({ffmpeg}): {e}"))?;
+        .map_err(|e| spawn_error("FFmpeg", &ffmpeg, &e))?;
     if !output.status.success() {
         return Err(format!(
             "FFmpeg não conseguiu ler o quadro: {}",
@@ -390,7 +541,7 @@ pub fn waveform_peaks(path: &str, per_second: u32) -> Result<Vec<f32>, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|e| format!("FFmpeg waveform falhou: {e}"))?;
+        .map_err(|e| spawn_error("FFmpeg", &ffmpeg, &e))?;
     if !output.status.success() {
         return Err(format!(
             "FFmpeg waveform falhou: {}",

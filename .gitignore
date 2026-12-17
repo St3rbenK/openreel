@@ -4,3 +4,4 @@
 *.log
 packaging/macos/OpenReel.app/
 packaging/macos/OpenReel.iconset/
+packaging/windows/ffmpeg/

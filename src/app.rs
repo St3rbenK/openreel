@@ -1201,6 +1201,15 @@ impl OpenReelApp {
             );
         }
         if let Some(err) = last_error {
+            let missing_tools = err.contains("não encontrado")
+                || err.contains("program not found")
+                || err.contains("No such file");
+            if missing_tools {
+                self.ffmpeg_ok = binary_available("ffmpeg") && binary_available("ffprobe");
+                if !self.ffmpeg_ok {
+                    self.show_ffmpeg_help = true;
+                }
+            }
             self.toast_msg(err, true);
         }
     }
@@ -5860,6 +5869,7 @@ impl OpenReelApp {
         if self.show_ffmpeg_help {
             let mut close = false;
             let mut open_download = false;
+            let mut retry = false;
             egui::Window::new(RichText::new("FFmpeg não encontrado").strong())
                 .collapsible(false)
                 .resizable(false)
@@ -5884,16 +5894,23 @@ impl OpenReelApp {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Windows").strong().size(11.0));
                     ui.monospace("winget install Gyan.FFmpeg");
+                    ui.label(
+                        RichText::new(
+                            "No instalador MSI/portable do Windows a partir da v0.6.0, o FFmpeg já é incluído na pasta ffmpeg do app.",
+                        )
+                        .size(10.0)
+                        .color(COL_MUTED),
+                    );
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "Alternativa: coloque ffmpeg/ffprobe ao lado do executável do OpenReel ou defina as variáveis FFMPEG_PATH e FFPROBE_PATH.",
+                            "Alternativa: coloque ffmpeg/ffprobe ao lado do executável do OpenReel (ou na subpasta ffmpeg), ou defina as variáveis FFMPEG_PATH e FFPROBE_PATH. O app também procura automaticamente em Program Files, Chocolatey, Scoop e WinGet.",
                         )
-                        .size(10.5)
+                        .size(10.0)
                         .color(COL_MUTED),
                     );
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui
                             .add(
                                 egui::Button::new(
@@ -5911,6 +5928,19 @@ impl OpenReelApp {
                         }
                         if ui
                             .add(
+                                egui::Button::new(
+                                    RichText::new("Já instalei — verificar").size(11.5),
+                                )
+                                .fill(COL_PANEL_3)
+                                .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                                .min_size(vec2(164.0, 27.0)),
+                            )
+                            .clicked()
+                        {
+                            retry = true;
+                        }
+                        if ui
+                            .add(
                                 egui::Button::new(RichText::new("Fechar").size(11.5))
                                     .fill(COL_PANEL_3)
                                     .stroke(Stroke::new(1.0_f32, COL_BORDER))
@@ -5922,6 +5952,18 @@ impl OpenReelApp {
                         }
                     });
                 });
+            if retry {
+                self.ffmpeg_ok = binary_available("ffmpeg") && binary_available("ffprobe");
+                if self.ffmpeg_ok {
+                    self.show_ffmpeg_help = false;
+                    self.toast_msg("FFmpeg encontrado! Já pode importar e exportar.", false);
+                } else {
+                    self.toast_msg(
+                        "FFmpeg ainda não encontrado. Instale e clique em verificar novamente.",
+                        true,
+                    );
+                }
+            }
             if open_download {
                 open_os_url("https://ffmpeg.org/download.html");
             }

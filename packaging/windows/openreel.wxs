@@ -4,7 +4,7 @@
     Id="*"
     Name="OpenReel"
     Language="1033"
-    Version="0.5.0"
+    Version="0.6.0"
     Manufacturer="OpenReel contributors"
     UpgradeCode="8f4d1b0e-6f4c-4d8e-9a41-7c2f7d9e2a10">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
@@ -22,6 +22,14 @@
           <Component Id="OpenReelExe" Guid="2a6c6e7e-3f53-4a2e-9a4b-9d6f3a1b5c01" Win64="yes">
             <File Id="OpenReelExeFile" Source="target\release\openreel.exe" KeyPath="yes" />
           </Component>
+          <Directory Id="FFmpegFolder" Name="ffmpeg">
+            <Component Id="FFmpegBinaries" Guid="2a6c6e7e-3f53-4a2e-9a4b-9d6f3a1b5c04" Win64="yes">
+              <File Id="FFmpegExe" Source="packaging\windows\ffmpeg\ffmpeg.exe" KeyPath="yes" />
+              <File Id="FFprobeExe" Source="packaging\windows\ffmpeg\ffprobe.exe" />
+              <File Id="FFplayExe" Source="packaging\windows\ffmpeg\ffplay.exe" />
+              <File Id="FFmpegLicense" Source="packaging\windows\ffmpeg\FFmpeg-LICENSE.txt" />
+            </Component>
+          </Directory>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
@@ -43,6 +51,7 @@
 
     <Feature Id="ProductFeature" Title="OpenReel" Level="1">
       <ComponentRef Id="OpenReelExe" />
+      <ComponentRef Id="FFmpegBinaries" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
     </Feature>

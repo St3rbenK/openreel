@@ -12,7 +12,7 @@ Editor de vídeo desktop **open source (MIT)**, local e gratuito, escrito **100%
 Baixe o instalador do seu sistema na página de [Releases](https://github.com/St3rbenK/openreel/releases):
 
 - **macOS (Intel + Apple Silicon):** `OpenReel-macos-universal.dmg` — arraste o OpenReel para Aplicativos.
-- **Windows:** `OpenReel-windows-x86_64.msi` (instalador) ou `OpenReel-windows-x86_64-portable.zip`.
+- **Windows:** `OpenReel-windows-x86_64.msi` (instalador) ou `OpenReel-windows-x86_64-portable.zip` — ambos incluem **FFmpeg, FFprobe e FFplay embutidos** na pasta `ffmpeg` do app, funcionando sem instalar nada extra.
 - **Linux (Debian/Ubuntu):** `openreel_<versão>_amd64.deb` — `sudo apt install ./openreel_*.deb`
 - **Linux (Fedora/RHEL/openSUSE):** `openreel-<versão>-1.<arch>.rpm` — `sudo dnf install ./openreel-*.rpm`
 - **Linux portátil:** `OpenReel-linux-x86_64.tar.gz`
@@ -23,7 +23,8 @@ O app também verifica automaticamente o **GitHub Releases** ao abrir: quando h�
 
 ### Requisitos de runtime
 
-- **FFmpeg / FFprobe** no `PATH` (ou `FFMPEG_PATH` / `FFPROBE_PATH`). No macOS: `brew install ffmpeg`; no Ubuntu/Debian: `sudo apt install ffmpeg`; no Fedora: `sudo dnf install ffmpeg`.
+- **FFmpeg / FFprobe** no `PATH` (ou `FFMPEG_PATH` / `FFPROBE_PATH`). No macOS: `brew install ffmpeg`; no Ubuntu/Debian: `sudo apt install ffmpeg`; no Fedora: `sudo dnf install ffmpeg`. No **Windows**, o instalador MSI e o ZIP portátil já trazem `ffmpeg.exe`, `ffprobe.exe` e `ffplay.exe` na subpasta `ffmpeg` ao lado do executável.
+- O app procura os binários em: pasta do executável, subpastas `ffmpeg`/`bin`, pasta de configuração do OpenReel, `PATH`, e caminhos comuns do sistema (no Windows: Program Files, Chocolatey, Scoop, WinGet Packages; no macOS: Homebrew/MacPorts/`~/bin`; no Linux: `/usr/bin`, `/usr/local/bin`, snap, Linuxbrew).
 - `ffplay` é opcional (usado para monitorar áudio durante o playback).
 - No Linux, o app usa o `xdg-desktop-portal` para os diálogos nativos de arquivo (padrão em desktops modernos).
 - Se o FFmpeg não for encontrado, o OpenReel mostra um aviso **“⚠ FFmpeg ausente”** na barra superior com instruções de instalação e opção de abrir ffmpeg.org.
@@ -98,7 +99,7 @@ Os testes cobrem parser/gerador SRT, posições de legenda, estimativa de export
 - **Ícones:** `packaging/make_icons.py` gera `packaging/icons/*.png`, `icon.icns` (via iconutil/sips) e `icon.ico` (multi-resolução) sem dependências externas.
 - **macOS:** `packaging/macos/build_macos.sh [binário]` gera `.app` + `.dmg` (suporta binário universal via `lipo`; `DMG_ARCH=universal` controla o nome do arquivo).
 - **Linux:** `packaging/linux/build_deb.sh` gera `.deb` e `packaging/linux/build_rpm.sh` gera `.rpm` com rpmbuild, ambos instalando ícones hicolor em 8 tamanhos e `.desktop` com `Exec=openreel %F`.
-- **Windows:** `build.rs` embute ícone e versão no `openreel.exe` via `winresource`; `packaging/windows/openreel.wxs` gera o `.msi` com WiX v3 (candle/light).
+- **Windows:** `build.rs` embute ícone e versão no `openreel.exe` via `winresource`; o workflow baixa o FFmpeg essentials e o inclui no MSI/ZIP; `packaging/windows/openreel.wxs` gera o `.msi` com WiX v3 (candle/light).
 - **GitHub Actions:** `.github/workflows/release.yml` roda em tags `v*`, compila macOS universal, Linux e Windows, empacota DMG/MSI/ZIP/DEB/RPM/TAR.GZ e publica automaticamente no GitHub Releases.
 
 ## Atalhos de teclado

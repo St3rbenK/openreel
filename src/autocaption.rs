@@ -421,7 +421,7 @@ fn timeline_audio(project: &Project, cancel: &AtomicBool) -> Result<Vec<f32>, St
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Falha ao executar FFmpeg: {e}"))?;
+        .map_err(|e| crate::media::spawn_error("FFmpeg", &ffmpeg, &e))?;
     let mut stdout = child.stdout.take().unwrap();
     let mut raw = Vec::new();
     let mut buf = [0u8; 32 * 1024];

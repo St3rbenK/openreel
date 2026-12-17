@@ -107,6 +107,26 @@ jobs:
           }
       - name: Build release
         run: cargo build --release
+      - name: Bundle FFmpeg (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
+          $extract = Join-Path $env:RUNNER_TEMP 'ffmpeg-extract'
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+          $bin = Get-ChildItem -Path $extract -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+          if (-not $bin) { throw 'ffmpeg.exe not found in archive' }
+          $srcDir = $bin.DirectoryName
+          $dst = 'packaging\windows\ffmpeg'
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          foreach ($exe in @('ffmpeg.exe','ffprobe.exe','ffplay.exe')) {
+            $p = Join-Path $srcDir $exe
+            if (Test-Path $p) { Copy-Item $p (Join-Path $dst $exe) -Force }
+          }
+          $license = Get-ChildItem -Path $extract -Recurse -Filter 'LICENSE' | Select-Object -First 1
+          if ($license) { Copy-Item $license.FullName (Join-Path $dst 'FFmpeg-LICENSE.txt') -Force }
+          Get-ChildItem $dst
       - name: Build MSI installer with WiX
         shell: pwsh
         run: |
@@ -123,7 +143,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path obj, dist | Out-Null
           candle.exe -arch x64 -out obj\openreel.wixobj packaging\windows\openreel.wxs
           light.exe -out dist\OpenReel-windows-x86_64.msi -sice:ICE60 obj\openreel.wixobj
-          Compress-Archive -Path target\release\openreel.exe -DestinationPath dist\OpenReel-windows-x86_64-portable.zip -Force
+          Compress-Archive -Path target\release\openreel.exe, packaging\windows\ffmpeg -DestinationPath dist\OpenReel-windows-x86_64-portable.zip -Force
           Get-ChildItem dist
       - uses: actions/upload-artifact@v4
         with:
